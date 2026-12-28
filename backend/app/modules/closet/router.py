@@ -152,6 +152,7 @@ async def get_garment(
 async def patch_garment(
     garment_id: uuid.UUID,
     payload: GarmentPatchIn,
+    request: Request,
     current_user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_session),
 ) -> GarmentOut:
@@ -200,12 +201,16 @@ async def patch_garment(
 
     await session.commit()
     await session.refresh(garment)
+    events = getattr(request.app.state, "events", None)
+    if events is not None:
+        await events.emit("garment.updated", user_id=current_user.id, garment_id=garment.id)
     return GarmentOut.model_validate(garment)
 
 
 @router.delete("/garments/{garment_id}", status_code=204)
 async def delete_garment(
     garment_id: uuid.UUID,
+    request: Request,
     hard: bool = False,
     current_user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_session),
@@ -215,6 +220,9 @@ async def delete_garment(
     if not hard:
         garment.status = "archived"
         await session.commit()
+        events = getattr(request.app.state, "events", None)
+        if events is not None:
+            await events.emit("garment.archived", user_id=current_user.id, garment_id=garment.id)
         return Response(status_code=204)
 
     image_keys = (garment.original_image_key, garment.cutout_image_key, garment.thumb_image_key)

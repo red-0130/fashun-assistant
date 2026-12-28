@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 from io import BytesIO
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import JSONResponse
 from PIL import Image
 from pydantic import BaseModel, Field, ValidationError
@@ -276,6 +276,7 @@ async def refine_scan_ai(
 async def commit_scan(
     scan_id: uuid.UUID,
     payload: ScanCommitIn,
+    request: Request,
     current_user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_session),
 ) -> GarmentOut:
@@ -319,4 +320,7 @@ async def commit_scan(
     await session.delete(scan)
     await session.commit()
     await session.refresh(garment)
+    events = getattr(request.app.state, "events", None)
+    if events is not None:
+        await events.emit("garment.created", user_id=current_user.id, garment_id=garment.id)
     return GarmentOut.model_validate(garment)
