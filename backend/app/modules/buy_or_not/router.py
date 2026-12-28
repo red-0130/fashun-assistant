@@ -10,7 +10,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.storage import StorageBackend
 from app.db.models import Garment, StagedScan, User, WishlistItem
 from app.db.session import get_owned, get_session
-from app.modules.auth.deps import get_current_user, get_storage
+from app.llm.client import LLMService
+from app.llm.tasks import generate_buy_not_stylist_note
+from app.modules.auth.deps import get_current_user, get_llm_service, get_storage
 from app.modules.buy_or_not.engine import (
     build_candidate_from_scan,
     default_candidate_name,
@@ -51,6 +53,7 @@ class AttributeOverridesIn(BaseModel):
 
 class BuyOrNotEvaluateIn(BaseModel):
     attribute_overrides: AttributeOverridesIn | None = None
+    include_ai_note: bool = True
 
 
 class BuyOrNotVerdictOut(BaseModel):
@@ -168,12 +171,21 @@ async def evaluate_scan(
     payload: BuyOrNotEvaluateIn | None = Body(default=None),
     current_user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_session),
+    llm: LLMService = Depends(get_llm_service),
 ) -> BuyOrNotVerdictOut:
     scan = await _get_active_scan(session, scan_id, current_user.id)
     overrides_dict = _overrides_to_dict(payload.attribute_overrides if payload else None)
     verdict, merged_attrs = await _run_evaluation(
         request, session, current_user, scan, overrides_dict
     )
+
+    include_ai_note = True if payload is None else payload.include_ai_note
+    if include_ai_note:
+        stylist_note, ai_status = await generate_buy_not_stylist_note(
+            llm, session, current_user, merged_attrs, verdict
+        )
+        verdict["stylist_note"] = stylist_note
+        verdict["ai_status"] = ai_status
 
     if overrides_dict:
         scan.extracted_attributes_json = merged_attrs

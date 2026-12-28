@@ -16,7 +16,9 @@ from app.config import Settings
 from app.core.storage import StorageBackend
 from app.db.models import Garment, StagedScan, User
 from app.db.session import get_owned, get_session
-from app.modules.auth.deps import get_current_user, get_settings, get_storage
+from app.llm.client import LLMService
+from app.llm.tasks import refine_scan_with_ai
+from app.modules.auth.deps import get_current_user, get_llm_service, get_settings, get_storage
 from app.modules.closet.router import (
     ColorSwatchIn,
     GarmentOut,
@@ -131,6 +133,7 @@ async def create_scan(
     session: AsyncSession = Depends(get_session),
     storage: StorageBackend = Depends(get_storage),
     settings: Settings = Depends(get_settings),
+    llm: LLMService = Depends(get_llm_service),
 ) -> StagedScanOut | JSONResponse:
     clean_url = source_url.strip() if source_url and source_url.strip() else None
     has_file = file is not None
@@ -183,6 +186,17 @@ async def create_scan(
     if clean_url is not None and candidate_urls:
         attrs["candidate_image_urls"] = candidate_urls
 
+    ai_status = "disabled"
+    llm_refined = False
+    if draft.scan_confidence < 0.62:
+        updated_attrs, ai_status = await refine_scan_with_ai(
+            llm, session, current_user, draft.cutout_webp, attrs
+        )
+        if updated_attrs:
+            attrs = {**attrs, **updated_attrs}
+        if ai_status == "enhanced":
+            llm_refined = True
+
     scan = StagedScan(
         id=scan_id,
         user_id=current_user.id,
@@ -195,14 +209,14 @@ async def create_scan(
         thumb_image_key=thumb_key,
         extracted_attributes_json=attrs,
         scan_confidence=draft.scan_confidence,
-        llm_refined=False,
+        llm_refined=llm_refined,
         embedding=draft.embedding,
         expires_at=datetime.now(timezone.utc) + _SCAN_TTL,
     )
     session.add(scan)
     await session.commit()
     await session.refresh(scan)
-    return _to_scan_out(scan, ai_status="disabled")
+    return _to_scan_out(scan, ai_status=ai_status)
 
 
 async def purge_expired_staged_scans(
@@ -268,6 +282,7 @@ async def patch_scan_crop(
     session: AsyncSession = Depends(get_session),
     storage: StorageBackend = Depends(get_storage),
     settings: Settings = Depends(get_settings),
+    llm: LLMService = Depends(get_llm_service),
 ) -> StagedScanOut | JSONResponse:
     scan = await _get_active_scan(session, scan_id, current_user.id)
     crop_dict = payload.crop_box.model_dump() if payload.crop_box is not None else None
@@ -297,14 +312,26 @@ async def patch_scan_crop(
     if prev_candidates:
         attrs["candidate_image_urls"] = prev_candidates
 
+    ai_status = "disabled"
+    llm_refined = False
+    if draft.scan_confidence < 0.62:
+        updated_attrs, ai_status = await refine_scan_with_ai(
+            llm, session, current_user, draft.cutout_webp, attrs
+        )
+        if updated_attrs:
+            attrs = {**attrs, **updated_attrs}
+        if ai_status == "enhanced":
+            llm_refined = True
+
     scan.crop_box_json = crop_dict
     scan.extracted_attributes_json = attrs
     scan.scan_confidence = draft.scan_confidence
+    scan.llm_refined = llm_refined
     scan.embedding = draft.embedding
 
     await session.commit()
     await session.refresh(scan)
-    return _to_scan_out(scan, ai_status="disabled")
+    return _to_scan_out(scan, ai_status=ai_status)
 
 
 @router.post("/scans/{scan_id}/refine-ai", response_model=StagedScanOut)
@@ -312,10 +339,27 @@ async def refine_scan_ai(
     scan_id: uuid.UUID,
     current_user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_session),
+    storage: StorageBackend = Depends(get_storage),
+    llm: LLMService = Depends(get_llm_service),
 ) -> StagedScanOut:
-    # shortcut: VLM ThrottleGate wiring lands in M5
     scan = await _get_active_scan(session, scan_id, current_user.id)
-    return _to_scan_out(scan, ai_status="disabled")
+    try:
+        cutout_webp = await storage.get(scan.cutout_image_key)
+    except (FileNotFoundError, ValueError) as exc:
+        raise HTTPException(status_code=404, detail="Scan cutout image not found") from exc
+
+    updated_attrs, ai_status = await refine_scan_with_ai(
+        llm, session, current_user, cutout_webp, dict(scan.extracted_attributes_json or {})
+    )
+    if updated_attrs:
+        scan.extracted_attributes_json = {
+            **(scan.extracted_attributes_json or {}),
+            **updated_attrs,
+        }
+        scan.llm_refined = True
+        await session.commit()
+        await session.refresh(scan)
+    return _to_scan_out(scan, ai_status=ai_status)
 
 
 @router.post("/scans/{scan_id}/commit", response_model=GarmentOut, status_code=201)
