@@ -1,0 +1,542 @@
+"""Deterministic tests for Milestone 5 LLM throttling, circuit breaker, privacy, BYOK, and tasks."""
+
+from __future__ import annotations
+
+import base64
+import io
+import json
+import os
+import uuid
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+from zoneinfo import ZoneInfo
+
+import httpx
+import pytest
+from PIL import Image
+from sqlalchemy import select
+
+from app.config import Settings
+from app.core.crypto import encrypt_secret
+from app.db.models import LLMCircuitState, LLMUsageEvent, User, UserLLMConfig
+from app.llm.client import LLMService
+from app.llm.tasks import (
+    parse_conditions_prompt,
+    parse_prompt_deterministic,
+    refine_scan_with_ai,
+)
+from app.main import create_app
+from tests.conftest import TEST_SECRET_KEY, register_user
+
+PT_TZ = ZoneInfo("America/Los_Angeles")
+
+
+class FakeClock:
+    """Injectable UTC clock for deterministic throttle and PT-midnight tests."""
+
+    def __init__(self, start: datetime) -> None:
+        self.now = start.astimezone(UTC)
+
+    def __call__(self) -> datetime:
+        return self.now
+
+    def advance(self, **kwargs: float) -> datetime:
+        self.now = self.now + timedelta(**kwargs)
+        return self.now
+
+
+def _ok_completion(content: str, *, prompt_tokens: int = 100, completion_tokens: int = 50) -> httpx.Response:
+    return httpx.Response(
+        200,
+        json={
+            "choices": [{"message": {"content": content}}],
+            "usage": {
+                "prompt_tokens": prompt_tokens,
+                "completion_tokens": completion_tokens,
+                "total_tokens": prompt_tokens + completion_tokens,
+            },
+        },
+    )
+
+
+def _make_webp_bytes(width: int = 1024, height: int = 768, color: tuple[int, int, int, int] = (20, 40, 80, 255)) -> bytes:
+    img = Image.new("RGBA", (width, height), color)
+    buf = io.BytesIO()
+    img.save(buf, format="WEBP")
+    return buf.getvalue()
+
+
+def _make_settings(db_url: str, tmp_path: Path, **overrides: Any) -> Settings:
+    params: dict[str, Any] = {
+        "_env_file": None,
+        "secret_key": TEST_SECRET_KEY,
+        "database_url": db_url,
+        "storage_backend": "local",
+        "storage_dir": str(tmp_path / "blobs"),
+        "models_dir": str(tmp_path / "models"),
+        "vision_backend": "fixture",
+        "cookie_secure": False,
+        "api_key": "server-test-key",
+        "llm_base_url": "https://mock-llm.local/v1",
+        "llm_model": "gemini-2.5-flash",
+        "throttle_mode": "free_tier",
+        "throttle_rpm_limit": 8,
+        "throttle_tpm_limit": 150_000,
+        "throttle_rpd_limit": 200,
+        "throttle_user_rpd_limit": 20,
+        "throttle_circuit_base_sec": 60,
+    }
+    params.update(overrides)
+    return Settings(**params)
+
+
+async def _make_app_and_client(
+    db_url: str,
+    tmp_path: Path,
+    handler: Callable[[httpx.Request], httpx.Response],
+    *,
+    clock: FakeClock | None = None,
+    jitter_fn: Callable[[], float] = lambda: 1.0,
+    **setting_overrides: Any,
+):
+    cfg = _make_settings(db_url, tmp_path, **setting_overrides)
+    transport = httpx.MockTransport(handler)
+    # Create app first to initialize session_maker, then attach custom LLMService.
+    app = create_app(settings=cfg)
+    llm = LLMService(
+        cfg,
+        app.state.session_maker,
+        transport=transport,
+        now_fn=clock or FakeClock(datetime(2026, 6, 1, 18, 0, 0, tzinfo=UTC)),
+        jitter_fn=jitter_fn,
+    )
+    app.state.llm = llm
+    client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver")
+    return app, client, llm
+
+
+async def _get_user(app, email: str) -> User:
+    async with app.state.session_maker() as session:
+        res = await session.execute(select(User).where(User.email == email))
+        return res.scalar_one()
+
+
+@pytest.mark.anyio
+async def test_rpm_sliding_window(db_url: str, tmp_path: Path) -> None:
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return _ok_completion(json.dumps({"mood": {"tags": ["minimalist"]}}))
+
+    clock = FakeClock(datetime(2026, 6, 1, 18, 0, 0, tzinfo=UTC))
+    app, client, _ = await _make_app_and_client(db_url, tmp_path, handler, clock=clock)
+    try:
+        async with client:
+            await register_user(client, "rpm@example.com")
+            for i in range(8):
+                resp = await client.post(
+                    "/api/v1/conditions/parse-prompt",
+                    json={"prompt": "rainy gallery opening on Friday, moody minimalist vibe"},
+                )
+                assert resp.status_code == 200, resp.text
+                assert resp.json()["ai_status"] == "enhanced", f"req {i + 1} failed"
+            assert calls == 8
+
+            # 9th request within 60s must be throttled without calling upstream.
+            resp9 = await client.post(
+                "/api/v1/conditions/parse-prompt",
+                json={"prompt": "rainy gallery opening on Friday, moody minimalist vibe"},
+            )
+            assert resp9.status_code == 200, resp9.text
+            assert resp9.json()["ai_status"] == "throttled"
+            assert calls == 8
+
+            # Advancing clock +61s re-allows upstream.
+            clock.advance(seconds=61)
+            resp10 = await client.post(
+                "/api/v1/conditions/parse-prompt",
+                json={"prompt": "rainy gallery opening on Friday, moody minimalist vibe"},
+            )
+            assert resp10.status_code == 200, resp10.text
+            assert resp10.json()["ai_status"] == "enhanced"
+            assert calls == 9
+    finally:
+        await app.state.engine.dispose()
+
+
+@pytest.mark.anyio
+async def test_per_user_rpd_and_tpm_fair_share(db_url: str, tmp_path: Path) -> None:
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return _ok_completion(json.dumps({"event_type": {"event": "gallery"}}))
+
+    clock = FakeClock(datetime(2026, 6, 1, 18, 0, 0, tzinfo=UTC))
+    app, client, llm = await _make_app_and_client(
+        db_url,
+        tmp_path,
+        handler,
+        clock=clock,
+        throttle_rpm_limit=100,
+        throttle_user_rpd_limit=20,
+        throttle_rpd_limit=200,
+        throttle_tpm_limit=150_000,
+    )
+    try:
+        async with client:
+            await register_user(client, "usera@example.com")
+            user_a = await _get_user(app, "usera@example.com")
+
+            # User A exhausts all 20 daily requests.
+            for _ in range(20):
+                async with app.state.session_maker() as session:
+                    _, status = await llm.chat_completion(
+                        session,
+                        user_a,
+                        [{"role": "user", "content": "hi"}],
+                        max_completion_tokens=10,
+                    )
+                    assert status == "enhanced"
+            assert calls == 20
+
+            # 21st request for User A is throttled without hitting upstream.
+            async with app.state.session_maker() as session:
+                _, status_a21 = await llm.chat_completion(
+                    session,
+                    user_a,
+                    [{"role": "user", "content": "hi"}],
+                    max_completion_tokens=10,
+                )
+                assert status_a21 == "throttled"
+            assert calls == 20
+
+            # User B still works under global 200 RPD.
+            await register_user(client, "userb@example.com")
+            user_b = await _get_user(app, "userb@example.com")
+            async with app.state.session_maker() as session:
+                _, status_b = await llm.chat_completion(
+                    session,
+                    user_b,
+                    [{"role": "user", "content": "hi"}],
+                    max_completion_tokens=10,
+                )
+                assert status_b == "enhanced"
+            assert calls == 21
+
+            # Seed a large recent usage event exceeding 150k TPM -> throttles next call.
+            async with app.state.session_maker() as session:
+                session.add(
+                    LLMUsageEvent(
+                        scope_key="server:gemini-2.5-flash",
+                        user_id=user_b.id,
+                        status="completed",
+                        tokens_reserved=150_000,
+                        tokens_actual=150_000,
+                        created_at=clock(),
+                    )
+                )
+                await session.commit()
+
+            async with app.state.session_maker() as session:
+                _, status_tpm = await llm.chat_completion(
+                    session,
+                    user_b,
+                    [{"role": "user", "content": "hi"}],
+                    max_completion_tokens=50,
+                )
+                assert status_tpm == "throttled"
+            assert calls == 21
+    finally:
+        await app.state.engine.dispose()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "pt_before_midnight",
+    [
+        datetime(2026, 1, 15, 23, 59, 59, tzinfo=PT_TZ),  # PST (UTC-8)
+        datetime(2026, 7, 15, 23, 59, 59, tzinfo=PT_TZ),  # PDT (UTC-7)
+    ],
+)
+async def test_midnight_pt_reset_pst_and_pdt(
+    db_url: str,
+    tmp_path: Path,
+    pt_before_midnight: datetime,
+) -> None:
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return _ok_completion("ok")
+
+    clock = FakeClock(pt_before_midnight)
+    app, client, llm = await _make_app_and_client(
+        db_url,
+        tmp_path,
+        handler,
+        clock=clock,
+        throttle_rpd_limit=200,
+        throttle_user_rpd_limit=20,
+    )
+    try:
+        async with client:
+            await register_user(client, "pt@example.com")
+            user = await _get_user(app, "pt@example.com")
+
+            # Seed 200 completed events on the current PT day (spread across synthetic users).
+            async with app.state.session_maker() as session:
+                earlier_same_pt_day = clock() - timedelta(minutes=10)
+                for _ in range(200):
+                    session.add(
+                        LLMUsageEvent(
+                            scope_key="server:gemini-2.5-flash",
+                            user_id=uuid.uuid4(),
+                            status="completed",
+                            tokens_reserved=50,
+                            tokens_actual=50,
+                            created_at=earlier_same_pt_day,
+                        )
+                    )
+                await session.commit()
+
+            # #201 at 23:59:59 PT is throttled.
+            async with app.state.session_maker() as session:
+                _, status_before = await llm.chat_completion(
+                    session, user, [{"role": "user", "content": "hi"}], max_completion_tokens=10
+                )
+                assert status_before == "throttled"
+                llm_status_before = await llm.gate.get_status(session, user)
+                assert llm_status_before["rpd_global_remaining"] == 0
+            assert calls == 0
+
+            # Advance 2s -> 00:00:01 PT resets rpd_global_remaining to 200.
+            clock.advance(seconds=2)
+            async with app.state.session_maker() as session:
+                llm_status_after = await llm.gate.get_status(session, user)
+                assert llm_status_after["rpd_global_remaining"] == 200
+                _, status_after = await llm.chat_completion(
+                    session, user, [{"role": "user", "content": "hi"}], max_completion_tokens=10
+                )
+                assert status_after == "enhanced"
+            assert calls == 1
+    finally:
+        await app.state.engine.dispose()
+
+
+@pytest.mark.anyio
+async def test_429_circuit_breaker_and_degradation(db_url: str, tmp_path: Path) -> None:
+    calls = 0
+    mode = "429"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if mode == "429":
+            return httpx.Response(429, json={"error": "rate_limit_exceeded"})
+        if mode == "timeout":
+            raise httpx.ReadTimeout("upstream timed out", request=request)
+        if mode == "500":
+            return httpx.Response(500, text="internal server error")
+        return _ok_completion("{not valid json")
+
+    clock = FakeClock(datetime(2026, 6, 1, 18, 0, 0, tzinfo=UTC))
+    app, client, _ = await _make_app_and_client(
+        db_url,
+        tmp_path,
+        handler,
+        clock=clock,
+        jitter_fn=lambda: 1.0,
+        throttle_circuit_base_sec=60,
+    )
+    try:
+        async with client:
+            await register_user(client, "cb@example.com")
+
+            # First 429 trips circuit breaker and returns HTTP 200 deterministic payload.
+            resp1 = await client.post(
+                "/api/v1/conditions/parse-prompt",
+                json={"prompt": "rainy gallery opening on Friday, moody minimalist vibe"},
+            )
+            assert resp1.status_code == 200, resp1.text
+            assert resp1.json()["ai_status"] == "throttled"
+            assert calls == 1
+
+            # GET /api/v1/settings/llm-status reports circuit_open=True.
+            status_resp = await client.get("/api/v1/settings/llm-status")
+            assert status_resp.status_code == 200, status_resp.text
+            assert status_resp.json()["circuit_open"] is True
+
+            # Subsequent request during cooldown does NOT call upstream.
+            resp2 = await client.post(
+                "/api/v1/conditions/parse-prompt",
+                json={"prompt": "rainy gallery opening on Friday, moody minimalist vibe"},
+            )
+            assert resp2.status_code == 200, resp2.text
+            assert resp2.json()["ai_status"] == "throttled"
+            assert calls == 1
+
+            # Advance past 60s cooldown and test timeout / 500 / malformed JSON -> degraded.
+            clock.advance(seconds=61)
+            for next_mode in ("timeout", "500", "malformed"):
+                mode = next_mode
+                resp = await client.post(
+                    "/api/v1/conditions/parse-prompt",
+                    json={"prompt": "rainy gallery opening on Friday, moody minimalist vibe"},
+                )
+                assert resp.status_code == 200, resp.text
+                assert resp.json()["ai_status"] == "degraded", f"mode={next_mode}"
+    finally:
+        await app.state.engine.dispose()
+
+
+@pytest.mark.anyio
+async def test_privacy_cutout_only_and_byok_and_scoped_tasks(db_url: str, tmp_path: Path) -> None:
+    captured_requests: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        captured_requests.append({"headers": dict(request.headers), "body": body})
+        content_str = json.dumps(body)
+        if "image_url" in content_str:
+            return _ok_completion(
+                json.dumps(
+                    {
+                        "category": "crewneck_sweater",
+                        "pattern": "solid",
+                        "formality": 3,
+                        "warmth_weight": 4,
+                        "weather_traits": ["breathable"],
+                        "seasons": ["autumn", "winter"],
+                    }
+                )
+            )
+        return _ok_completion(
+            json.dumps(
+                {
+                    "weather": {"precip_prob": 0.8},
+                    "event_type": {"event": "gallery opening"},
+                    "mood": {"tags": ["moody", "minimalist"]},
+                }
+            )
+        )
+
+    clock = FakeClock(datetime(2026, 6, 1, 18, 0, 0, tzinfo=UTC))
+    app, client, llm = await _make_app_and_client(db_url, tmp_path, handler, clock=clock)
+    try:
+        async with client:
+            await register_user(client, "priv@example.com")
+            user = await _get_user(app, "priv@example.com")
+
+            # 1) refine_scan_with_ai resizes cutout to <=512px RGBA WebP.
+            big_cutout = _make_webp_bytes(1024, 768)
+            async with app.state.session_maker() as session:
+                updated, ai_status = await refine_scan_with_ai(llm, session, user, big_cutout, {"category": "tshirt"})
+                assert ai_status == "enhanced"
+                assert updated is not None
+                assert updated["slot"] == "mid_layer"  # derived from CATEGORY_TO_SLOT["crewneck_sweater"]
+
+            img_req = captured_requests[-1]["body"]
+            data_url = next(
+                part["image_url"]["url"]
+                for msg in img_req["messages"]
+                if isinstance(msg.get("content"), list)
+                for part in msg["content"]
+                if part.get("type") == "image_url"
+            )
+            assert data_url.startswith("data:image/webp;base64,")
+            raw_b64 = data_url.split(",", 1)[1]
+            decoded = Image.open(io.BytesIO(base64.b64decode(raw_b64)))
+            assert decoded.mode == "RGBA"
+            assert max(decoded.size) <= 512
+
+            # 2) User.ai_features_enabled = False returns ai_status="disabled".
+            async with app.state.session_maker() as session:
+                db_user = await session.get(User, user.id)
+                assert db_user is not None
+                db_user.ai_features_enabled = False
+                await session.commit()
+                _, status_off = await llm.chat_completion(session, db_user, [{"role": "user", "content": "hi"}])
+                assert status_off == "disabled"
+                db_user.ai_features_enabled = True
+                await session.commit()
+
+            # 3) BYOK bypasses server circuit breaker / quota bucket.
+            async with app.state.session_maker() as session:
+                session.add(
+                    LLMCircuitState(
+                        scope_key="server:gemini-2.5-flash",
+                        consecutive_429s=3,
+                        cooldown_until=clock() + timedelta(minutes=10),
+                        last_error="429",
+                    )
+                )
+                session.add(
+                    UserLLMConfig(
+                        user_id=user.id,
+                        provider="openai_compatible",
+                        base_url="https://byok.local/v1",
+                        model="custom-model",
+                        api_key_encrypted=encrypt_secret("byok-secret-key", TEST_SECRET_KEY),
+                        vision_enabled=False,
+                        is_enabled=True,
+                    )
+                )
+                await session.commit()
+
+            calls_before_vision_off = len(captured_requests)
+            async with app.state.session_maker() as session:
+                db_user = await session.get(User, user.id)
+                assert db_user is not None
+                # BYOK vision_enabled=False returns disabled without falling back to server key.
+                _, status_no_vis = await refine_scan_with_ai(llm, session, db_user, big_cutout, {})
+                assert status_no_vis == "disabled"
+                assert len(captured_requests) == calls_before_vision_off
+
+                # Text-only BYOK bypasses the open server circuit breaker.
+                conditions, status_byok = await parse_conditions_prompt(
+                    llm, session, db_user, "rainy gallery opening on Friday, moody minimalist vibe"
+                )
+                assert status_byok == "enhanced"
+                assert "mood" in conditions
+                assert captured_requests[-1]["headers"].get("authorization") == "Bearer byok-secret-key"
+
+            # 4) Deterministic lexer handles the gallery prompt without any LLM call.
+            det = parse_prompt_deterministic("rainy gallery opening on Friday, moody minimalist vibe")
+            assert isinstance(det, dict)
+            assert any(k in det for k in ("weather", "event_type", "mood"))
+    finally:
+        await app.state.engine.dispose()
+
+
+@pytest.mark.skipif(not os.getenv("API_KEY"), reason="API_KEY not set")
+@pytest.mark.anyio
+async def test_live_gemini_smoke(db_url: str, tmp_path: Path) -> None:
+    cfg = _make_settings(
+        db_url,
+        tmp_path,
+        api_key=os.environ["API_KEY"],
+        llm_base_url=os.getenv("LLM_BASE_URL", "https://generativelanguage.googleapis.com/v1beta/openai/"),
+        llm_model=os.getenv("LLM_MODEL", "gemini-2.5-flash"),
+    )
+    app = create_app(settings=cfg)
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://testserver",
+        ) as client:
+            await register_user(client, "smoke@example.com")
+            resp = await client.post(
+                "/api/v1/conditions/parse-prompt",
+                json={"prompt": "rainy gallery opening on Friday, moody minimalist vibe"},
+            )
+            assert resp.status_code == 200, resp.text
+            assert resp.json()["ai_status"] in {"enhanced", "throttled", "degraded"}
+    finally:
+        await app.state.engine.dispose()
