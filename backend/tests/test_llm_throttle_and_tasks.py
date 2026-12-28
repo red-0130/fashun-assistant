@@ -19,7 +19,7 @@ from PIL import Image
 from sqlalchemy import select
 
 from app.config import Settings
-from app.core.crypto import encrypt_secret
+from app.core.security import encrypt_secret
 from app.db.models import LLMCircuitState, LLMUsageEvent, User, UserLLMConfig
 from app.llm.client import LLMService
 from app.llm.tasks import (
@@ -63,6 +63,7 @@ def _ok_completion(content: str, *, prompt_tokens: int = 100, completion_tokens:
 
 def _make_webp_bytes(width: int = 1024, height: int = 768, color: tuple[int, int, int, int] = (20, 40, 80, 255)) -> bytes:
     img = Image.new("RGBA", (width, height), color)
+    img.putpixel((0, 0), (0, 0, 0, 0))
     buf = io.BytesIO()
     img.save(buf, format="WEBP")
     return buf.getvalue()
@@ -130,17 +131,19 @@ async def test_rpm_sliding_window(db_url: str, tmp_path: Path) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         nonlocal calls
         calls += 1
-        return _ok_completion(json.dumps({"mood": {"tags": ["minimalist"]}}))
+        return _ok_completion(json.dumps({"mood": {"mood": "minimalist"}}))
 
     clock = FakeClock(datetime(2026, 6, 1, 18, 0, 0, tzinfo=UTC))
     app, client, _ = await _make_app_and_client(db_url, tmp_path, handler, clock=clock)
     try:
         async with client:
             await register_user(client, "rpm@example.com")
+            csrf = {"X-CSRF-Token": client.cookies["csrf_token"]}
             for i in range(8):
                 resp = await client.post(
                     "/api/v1/conditions/parse-prompt",
                     json={"prompt": "rainy gallery opening on Friday, moody minimalist vibe"},
+                    headers=csrf,
                 )
                 assert resp.status_code == 200, resp.text
                 assert resp.json()["ai_status"] == "enhanced", f"req {i + 1} failed"
@@ -150,6 +153,7 @@ async def test_rpm_sliding_window(db_url: str, tmp_path: Path) -> None:
             resp9 = await client.post(
                 "/api/v1/conditions/parse-prompt",
                 json={"prompt": "rainy gallery opening on Friday, moody minimalist vibe"},
+                headers=csrf,
             )
             assert resp9.status_code == 200, resp9.text
             assert resp9.json()["ai_status"] == "throttled"
@@ -160,6 +164,7 @@ async def test_rpm_sliding_window(db_url: str, tmp_path: Path) -> None:
             resp10 = await client.post(
                 "/api/v1/conditions/parse-prompt",
                 json={"prompt": "rainy gallery opening on Friday, moody minimalist vibe"},
+                headers=csrf,
             )
             assert resp10.status_code == 200, resp10.text
             assert resp10.json()["ai_status"] == "enhanced"
@@ -235,6 +240,7 @@ async def test_per_user_rpd_and_tpm_fair_share(db_url: str, tmp_path: Path) -> N
                     LLMUsageEvent(
                         scope_key="server:gemini-2.5-flash",
                         user_id=user_b.id,
+                        pt_date=clock().astimezone(PT_TZ).date(),
                         status="completed",
                         tokens_reserved=150_000,
                         tokens_actual=150_000,
@@ -297,7 +303,8 @@ async def test_midnight_pt_reset_pst_and_pdt(
                     session.add(
                         LLMUsageEvent(
                             scope_key="server:gemini-2.5-flash",
-                            user_id=uuid.uuid4(),
+                            user_id=None,
+                            pt_date=earlier_same_pt_day.astimezone(PT_TZ).date(),
                             status="completed",
                             tokens_reserved=50,
                             tokens_actual=50,
@@ -358,11 +365,13 @@ async def test_429_circuit_breaker_and_degradation(db_url: str, tmp_path: Path) 
     try:
         async with client:
             await register_user(client, "cb@example.com")
+            csrf = {"X-CSRF-Token": client.cookies["csrf_token"]}
 
             # First 429 trips circuit breaker and returns HTTP 200 deterministic payload.
             resp1 = await client.post(
                 "/api/v1/conditions/parse-prompt",
                 json={"prompt": "rainy gallery opening on Friday, moody minimalist vibe"},
+                headers=csrf,
             )
             assert resp1.status_code == 200, resp1.text
             assert resp1.json()["ai_status"] == "throttled"
@@ -377,6 +386,7 @@ async def test_429_circuit_breaker_and_degradation(db_url: str, tmp_path: Path) 
             resp2 = await client.post(
                 "/api/v1/conditions/parse-prompt",
                 json={"prompt": "rainy gallery opening on Friday, moody minimalist vibe"},
+                headers=csrf,
             )
             assert resp2.status_code == 200, resp2.text
             assert resp2.json()["ai_status"] == "throttled"
@@ -389,6 +399,7 @@ async def test_429_circuit_breaker_and_degradation(db_url: str, tmp_path: Path) 
                 resp = await client.post(
                     "/api/v1/conditions/parse-prompt",
                     json={"prompt": "rainy gallery opening on Friday, moody minimalist vibe"},
+                    headers=csrf,
                 )
                 assert resp.status_code == 200, resp.text
                 assert resp.json()["ai_status"] == "degraded", f"mode={next_mode}"
@@ -420,9 +431,9 @@ async def test_privacy_cutout_only_and_byok_and_scoped_tasks(db_url: str, tmp_pa
         return _ok_completion(
             json.dumps(
                 {
-                    "weather": {"precip_prob": 0.8},
-                    "event_type": {"event": "gallery opening"},
-                    "mood": {"tags": ["moody", "minimalist"]},
+                    "weather": {"precip": "rain"},
+                    "event_type": {"event": "smart_casual"},
+                    "mood": {"mood": "minimalist"},
                 }
             )
         )
@@ -480,10 +491,9 @@ async def test_privacy_cutout_only_and_byok_and_scoped_tasks(db_url: str, tmp_pa
                 session.add(
                     UserLLMConfig(
                         user_id=user.id,
-                        provider="openai_compatible",
                         base_url="https://byok.local/v1",
-                        model="custom-model",
-                        api_key_encrypted=encrypt_secret("byok-secret-key", TEST_SECRET_KEY),
+                        model_name="custom-model",
+                        api_key_encrypted=encrypt_secret("byok-secret-key", TEST_SECRET_KEY, user.id),
                         vision_enabled=False,
                         is_enabled=True,
                     )

@@ -81,7 +81,7 @@ class BYOKOut(BaseModel):
 
 class LLMStatusOut(BaseModel):
     mode: str
-    provider_active: str
+    provider_active: bool
     rpm_remaining: int
     rpd_user_remaining: int
     rpd_global_remaining: int
