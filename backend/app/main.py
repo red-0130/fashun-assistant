@@ -10,6 +10,7 @@ from app.config import Settings
 from app.core.events import DomainEventBus
 from app.core.storage import StorageBackend, build_storage
 from app.db.session import build_engine
+from app.llm.client import LLMService
 from app.modules.auth.router import router as auth_router
 from app.modules.buy_or_not.router import router as buy_or_not_router
 from app.modules.closet.router import router as closet_router
@@ -23,6 +24,7 @@ logger = logging.getLogger(__name__)
 def create_app(
     settings: Settings | None = None,
     storage: StorageBackend | None = None,
+    llm_service: LLMService | None = None,
 ) -> FastAPI:
     cfg = settings or Settings()
     engine = build_engine(cfg.database_url)
@@ -54,6 +56,7 @@ def create_app(
     app.state.engine = engine
     app.state.session_maker = session_maker
     app.state.storage = storage or build_storage(cfg)
+    app.state.llm = llm_service or LLMService(cfg, session_maker)
     app.state.events = DomainEventBus()
     app.state.registry = build_default_registry(cfg)
 

@@ -9,7 +9,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import Garment, SavedOutfit, SavedOutfitItem, User
 from app.db.session import get_owned, get_session
-from app.modules.auth.deps import get_current_user
+from app.llm.client import LLMService
+from app.llm.tasks import generate_outfit_stylist_note, parse_conditions_prompt
+from app.modules.auth.deps import get_current_user, get_llm_service
 from app.modules.closet.router import GarmentOut
 from app.modules.outfits.solver import (
     LAYER_ORDER,
@@ -43,6 +45,15 @@ class GenerateOutfitsOut(BaseModel):
     resolved_weather: dict[str, Any] | None = None
     stylist_note: str | None = None
     ai_status: str = "disabled"
+
+
+class ParsePromptIn(BaseModel):
+    prompt: str = Field(min_length=1, max_length=1000)
+
+
+class ParsePromptOut(BaseModel):
+    conditions: dict[str, Any]
+    ai_status: str
 
 
 class RerollSlotIn(BaseModel):
@@ -158,12 +169,26 @@ async def list_conditions(request: Request) -> list[dict[str, Any]]:
     return [schema.model_dump() for schema in registry.condition_schemas()]
 
 
+@router.post("/conditions/parse-prompt", response_model=ParsePromptOut)
+async def parse_conditions_prompt_endpoint(
+    payload: ParsePromptIn,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+    llm: LLMService = Depends(get_llm_service),
+) -> ParsePromptOut:
+    conditions, ai_status = await parse_conditions_prompt(
+        llm, session, current_user, payload.prompt
+    )
+    return ParsePromptOut(conditions=conditions, ai_status=ai_status)
+
+
 @router.post("/outfits/generate", response_model=GenerateOutfitsOut)
 async def generate_outfits(
     payload: GenerateOutfitsIn,
     request: Request,
     current_user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_session),
+    llm: LLMService = Depends(get_llm_service),
 ) -> GenerateOutfitsOut:
     anchors: list[Garment] = []
     for gid in payload.anchor_garment_ids:
@@ -194,12 +219,24 @@ async def generate_outfits(
             anchor_garment_ids=[str(g.id) for g in anchors],
         )
 
+    out_outfits = [_to_generated_outfit_out(o) for o in result.outfits]
+    stylist_note: str | None = None
+    ai_status = "disabled"
+    if payload.include_ai_note and out_outfits:
+        stylist_note, ai_status = await generate_outfit_stylist_note(
+            llm,
+            session,
+            current_user,
+            out_outfits[0].model_dump(mode="json"),
+            payload.conditions,
+        )
+
     return GenerateOutfitsOut(
-        outfits=[_to_generated_outfit_out(o) for o in result.outfits],
+        outfits=out_outfits,
         closet_gaps=result.closet_gaps,
         resolved_weather=result.resolved_weather,
-        stylist_note=None,
-        ai_status="disabled",
+        stylist_note=stylist_note,
+        ai_status=ai_status,
     )
 
 

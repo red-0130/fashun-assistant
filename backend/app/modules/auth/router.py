@@ -16,10 +16,12 @@ from app.core.security import (
 )
 from app.db.models import User, UserLLMConfig
 from app.db.session import get_session
+from app.llm.client import LLMService
 from app.modules.auth.deps import (
     ACCESS_COOKIE,
     CSRF_COOKIE,
     get_current_user,
+    get_llm_service,
     get_settings,
 )
 
@@ -75,6 +77,17 @@ class BYOKOut(BaseModel):
     model_name: str
     vision_enabled: bool
     has_api_key: bool = True
+
+
+class LLMStatusOut(BaseModel):
+    mode: str
+    provider_active: str
+    rpm_remaining: int
+    rpd_user_remaining: int
+    rpd_global_remaining: int
+    pt_resets_at: str
+    circuit_open: bool
+    byok_configured: bool
 
 
 def _set_auth_cookies(response: Response, token: str, settings: Settings) -> None:
@@ -233,3 +246,13 @@ async def delete_byok(
         await session.delete(cfg)
         await session.commit()
     return Response(status_code=204)
+
+
+@router.get("/settings/llm-status", response_model=LLMStatusOut)
+async def get_llm_status(
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+    llm: LLMService = Depends(get_llm_service),
+) -> LLMStatusOut:
+    status = await llm.gate.get_status(session, current_user)
+    return LLMStatusOut.model_validate(status)

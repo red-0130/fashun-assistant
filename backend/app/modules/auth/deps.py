@@ -8,6 +8,7 @@ from app.core.security import decode_access_token
 from app.core.storage import StorageBackend
 from app.db.models import User
 from app.db.session import get_session
+from app.llm.client import LLMService
 
 ACCESS_COOKIE = "access_token"
 CSRF_COOKIE = "csrf_token"
@@ -21,6 +22,10 @@ def get_settings(request: Request) -> Settings:
 
 def get_storage(request: Request) -> StorageBackend:
     return request.app.state.storage
+
+
+def get_llm_service(request: Request) -> LLMService:
+    return request.app.state.llm
 
 
 async def get_current_user(

@@ -72,6 +72,7 @@ async def app_instance(db_url: str, tmp_path: Path) -> AsyncIterator[FastAPI]:
         models_dir=str(tmp_path / "models"),
         vision_backend="fixture",
         cookie_secure=False,
+        api_key="",
     )
     app = create_app(settings=settings)
     yield app
