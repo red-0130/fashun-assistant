@@ -5,10 +5,11 @@ from datetime import datetime, timedelta, timezone
 from io import BytesIO
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.responses import JSONResponse
 from PIL import Image
 from pydantic import BaseModel, Field, ValidationError
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings
@@ -204,6 +205,32 @@ async def create_scan(
     return _to_scan_out(scan, ai_status="disabled")
 
 
+async def purge_expired_staged_scans(
+    session: AsyncSession,
+    storage: StorageBackend,
+    *,
+    now: datetime | None = None,
+) -> int:
+    """Delete expired StagedScan rows and best-effort remove their blobs."""
+    cutoff = _as_utc(now) if now is not None else datetime.now(timezone.utc)
+    rows = list(
+        (await session.scalars(select(StagedScan).where(StagedScan.expires_at <= cutoff))).all()
+    )
+    if not rows:
+        return 0
+    blob_keys: list[str] = []
+    for scan in rows:
+        blob_keys.extend((scan.original_image_key, scan.cutout_image_key, scan.thumb_image_key))
+        await session.delete(scan)
+    await session.commit()
+    for key in blob_keys:
+        try:
+            await storage.delete(key)
+        except Exception:
+            pass
+    return len(rows)
+
+
 @router.get("/scans/{scan_id}", response_model=StagedScanOut)
 async def get_scan(
     scan_id: uuid.UUID,
@@ -212,6 +239,25 @@ async def get_scan(
 ) -> StagedScanOut:
     scan = await _get_active_scan(session, scan_id, current_user.id)
     return _to_scan_out(scan, ai_status="disabled")
+
+
+@router.delete("/scans/{scan_id}", status_code=204)
+async def discard_scan(
+    scan_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+    storage: StorageBackend = Depends(get_storage),
+) -> Response:
+    scan = await get_owned(session, StagedScan, scan_id, current_user.id)
+    blob_keys = (scan.original_image_key, scan.cutout_image_key, scan.thumb_image_key)
+    await session.delete(scan)
+    await session.commit()
+    for key in blob_keys:
+        try:
+            await storage.delete(key)
+        except Exception:
+            pass
+    return Response(status_code=204)
 
 
 @router.patch("/scans/{scan_id}/crop", response_model=StagedScanOut)

@@ -5,8 +5,21 @@ from pgvector.sqlalchemy import Vector
 from sqlalchemy import LargeBinary
 from sqlalchemy.types import TypeDecorator
 
-# shortcut: similarity search deferred to M4 (Buy/Not first uses cosine search)
 EMBEDDING_DIM = 512
+
+
+# shortcut: in-memory NumPy cosine over user's same-slot closet; switch to pgvector <=> ANN if slot > 5k items
+def cosine_similarity(a: Any, b: Any) -> float:
+    if a is None or b is None:
+        return 0.0
+    va = np.asarray(a, dtype=np.float32).reshape(-1)
+    vb = np.asarray(b, dtype=np.float32).reshape(-1)
+    if va.shape != vb.shape or va.size == 0:
+        return 0.0
+    denom = float(np.linalg.norm(va) * np.linalg.norm(vb))
+    if denom <= 1e-8 or not np.isfinite(denom):
+        return 0.0
+    return float(np.dot(va, vb) / denom)
 
 
 class Embedding(TypeDecorator[np.ndarray]):

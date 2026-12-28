@@ -21,3 +21,4 @@ class Settings(BaseSettings):
     vision_threads: int = 2
     open_meteo_url: str = "https://api.open-meteo.com/v1/forecast"
     open_meteo_timeout_sec: float = 3.0
+    scan_cleanup_interval_sec: float = 3600.0
