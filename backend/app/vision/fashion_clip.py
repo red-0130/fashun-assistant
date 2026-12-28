@@ -207,6 +207,8 @@ _TAU = 0.01
 
 _CACHE_LOCK = threading.Lock()
 _CLIP_CACHE: dict[tuple[str, int], tuple[Any, dict[str, np.ndarray]]] = {}
+_TEXT_SESSION_CACHE: dict[str, tuple[Any, Any]] = {}
+_TEXT_EMB_CACHE: dict[tuple[str, str, str], np.ndarray] = {}
 
 
 def default_seasons_for_warmth(warmth_weight: int) -> list[str]:
@@ -395,3 +397,68 @@ def classify_garment(
     category = _pick_fixture_category(allowed_slots, category_hint)
     pattern = pattern_hint if pattern_hint in PATTERNS else "solid"
     return emb, _build_attrs(category, pattern, "fixture"), 0.72
+
+
+def _fixture_text_embedding(text: str) -> np.ndarray:
+    digest = hashlib.sha256(text.encode("utf-8")).digest()
+    seed = int.from_bytes(digest[:8], "big")
+    rng = np.random.default_rng(seed)
+    return _l2_normalize(rng.standard_normal(512).astype(np.float32))
+
+
+def _load_text_artifacts(models_dir: str) -> tuple[Any, Any] | None:
+    text_path = os.path.join(models_dir, "fashionclip_text.onnx")
+    tok_path = os.path.join(models_dir, "tokenizer.json")
+    if not (os.path.isfile(text_path) and os.path.isfile(tok_path)):
+        return None
+    key = os.path.abspath(models_dir)
+    cached = _TEXT_SESSION_CACHE.get(key)
+    if cached is not None:
+        return cached
+    import onnxruntime as ort
+    from tokenizers import Tokenizer
+
+    session = ort.InferenceSession(text_path, providers=["CPUExecutionProvider"])
+    tokenizer = Tokenizer.from_file(tok_path)
+    tokenizer.enable_truncation(max_length=77)
+    tokenizer.enable_padding(length=77, pad_id=0)
+    _TEXT_SESSION_CACHE[key] = (session, tokenizer)
+    return _TEXT_SESSION_CACHE[key]
+
+
+def encode_text_context(
+    text: str, *, models_dir: str, vision_backend: str
+) -> np.ndarray:
+    """Return cached L2-normalized 512-d float32 embedding for a text context."""
+    cache_key = (os.path.abspath(models_dir), vision_backend, text)
+    with _CACHE_LOCK:
+        cached = _TEXT_EMB_CACHE.get(cache_key)
+        if cached is not None:
+            return cached
+
+        vec: np.ndarray | None = None
+        if vision_backend != "fixture":
+            loaded = _load_text_artifacts(models_dir)
+            if loaded is not None:
+                session, tokenizer = loaded
+                encoded = tokenizer.encode(text)
+                input_ids = np.asarray([encoded.ids], dtype=np.int64)
+                feed: dict[str, Any] = {}
+                input_names = {inp.name for inp in session.get_inputs()}
+                if "input_ids" in input_names:
+                    feed["input_ids"] = input_ids
+                else:
+                    first = session.get_inputs()[0].name
+                    feed[first] = input_ids
+                if "attention_mask" in input_names:
+                    feed["attention_mask"] = np.asarray(
+                        [encoded.attention_mask], dtype=np.int64
+                    )
+                raw = session.run(None, feed)[0]
+                vec = _l2_normalize(raw)
+
+        if vec is None:
+            vec = _fixture_text_embedding(text)
+        vec.setflags(write=False)
+        _TEXT_EMB_CACHE[cache_key] = vec
+        return vec

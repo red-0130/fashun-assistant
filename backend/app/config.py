@@ -19,3 +19,5 @@ class Settings(BaseSettings):
     models_dir: str = "./data/models"
     vision_backend: Literal["auto", "onnx", "fixture"] = "auto"
     vision_threads: int = 2
+    open_meteo_url: str = "https://api.open-meteo.com/v1/forecast"
+    open_meteo_timeout_sec: float = 3.0
