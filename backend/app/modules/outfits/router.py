@@ -155,7 +155,7 @@ async def _hydrate_outfit(session: AsyncSession, outfit: SavedOutfit) -> SavedOu
 @router.get("/conditions")
 async def list_conditions(request: Request) -> list[dict[str, Any]]:
     registry = request.app.state.registry
-    return [schema.model_dump() for schema in registry.list_condition_schemas()]
+    return [schema.model_dump() for schema in registry.condition_schemas()]
 
 
 @router.post("/outfits/generate", response_model=GenerateOutfitsOut)
