@@ -1,0 +1,235 @@
+import secrets
+import uuid
+
+from fastapi import APIRouter, Depends, HTTPException, Response
+from pydantic import BaseModel, EmailStr, Field, field_validator
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.config import Settings
+from app.core.security import (
+    create_access_token,
+    encrypt_secret,
+    hash_password,
+    verify_password,
+)
+from app.db.models import User, UserLLMConfig
+from app.db.session import get_session
+from app.modules.auth.deps import (
+    ACCESS_COOKIE,
+    CSRF_COOKIE,
+    get_current_user,
+    get_settings,
+)
+
+router = APIRouter(tags=["auth"])
+
+
+class RegisterIn(BaseModel):
+    email: EmailStr
+    password: str = Field(min_length=8, max_length=128)
+    display_name: str = Field(min_length=1, max_length=120)
+
+
+class LoginIn(BaseModel):
+    email: EmailStr
+    password: str
+
+
+class UserOut(BaseModel):
+    id: uuid.UUID
+    email: str
+    display_name: str
+    default_lat: float | None = None
+    default_lon: float | None = None
+    ai_features_enabled: bool
+
+    model_config = {"from_attributes": True}
+
+
+class AuthOut(BaseModel):
+    user: UserOut
+    access_token: str
+
+
+class BYOKIn(BaseModel):
+    is_enabled: bool
+    base_url: str = Field(min_length=1, max_length=512)
+    api_key: str | None = None
+    model_name: str = Field(min_length=1, max_length=128)
+    vision_enabled: bool = True
+
+    @field_validator("base_url")
+    @classmethod
+    def _validate_url(cls, value: str) -> str:
+        trimmed = value.strip()
+        if not (trimmed.startswith("http://") or trimmed.startswith("https://")):
+            raise ValueError("base_url must start with http:// or https://")
+        return trimmed
+
+
+class BYOKOut(BaseModel):
+    is_enabled: bool
+    base_url: str
+    model_name: str
+    vision_enabled: bool
+    has_api_key: bool = True
+
+
+def _set_auth_cookies(response: Response, token: str, settings: Settings) -> None:
+    max_age = settings.jwt_expire_minutes * 60
+    response.set_cookie(
+        key=ACCESS_COOKIE,
+        value=token,
+        max_age=max_age,
+        httponly=True,
+        samesite="lax",
+        secure=settings.cookie_secure,
+        path="/",
+    )
+    response.set_cookie(
+        key=CSRF_COOKIE,
+        value=secrets.token_urlsafe(32),
+        max_age=max_age,
+        httponly=False,
+        samesite="lax",
+        secure=settings.cookie_secure,
+        path="/",
+    )
+
+
+@router.post("/auth/register", response_model=AuthOut, status_code=201)
+async def register(
+    payload: RegisterIn,
+    response: Response,
+    session: AsyncSession = Depends(get_session),
+    settings: Settings = Depends(get_settings),
+) -> AuthOut:
+    email = payload.email.strip().lower()
+    display_name = payload.display_name.strip()
+    if not display_name:
+        raise HTTPException(status_code=422, detail="display_name must not be empty")
+
+    existing = await session.scalar(select(User.id).where(User.email == email))
+    if existing is not None:
+        raise HTTPException(status_code=409, detail="Email already registered")
+
+    user = User(
+        email=email,
+        password_hash=hash_password(payload.password),
+        display_name=display_name,
+    )
+    session.add(user)
+    try:
+        await session.commit()
+    except IntegrityError as exc:
+        await session.rollback()
+        raise HTTPException(status_code=409, detail="Email already registered") from exc
+    await session.refresh(user)
+
+    token = create_access_token(user.id, settings.secret_key, settings.jwt_expire_minutes)
+    _set_auth_cookies(response, token, settings)
+    return AuthOut(user=UserOut.model_validate(user), access_token=token)
+
+
+@router.post("/auth/login", response_model=AuthOut)
+async def login(
+    payload: LoginIn,
+    response: Response,
+    session: AsyncSession = Depends(get_session),
+    settings: Settings = Depends(get_settings),
+) -> AuthOut:
+    email = payload.email.strip().lower()
+    user = await session.scalar(select(User).where(User.email == email))
+    if user is None or user.password_hash is None or not verify_password(payload.password, user.password_hash):
+        raise HTTPException(status_code=401, detail="Invalid email or password")
+
+    token = create_access_token(user.id, settings.secret_key, settings.jwt_expire_minutes)
+    _set_auth_cookies(response, token, settings)
+    return AuthOut(user=UserOut.model_validate(user), access_token=token)
+
+
+@router.post("/auth/logout", status_code=204)
+async def logout(
+    _current_user: User = Depends(get_current_user),
+) -> Response:
+    response = Response(status_code=204)
+    response.delete_cookie(key=ACCESS_COOKIE, path="/")
+    response.delete_cookie(key=CSRF_COOKIE, path="/")
+    return response
+
+
+@router.get("/auth/me", response_model=UserOut)
+async def me(current_user: User = Depends(get_current_user)) -> UserOut:
+    return UserOut.model_validate(current_user)
+
+
+@router.put("/settings/byok", response_model=BYOKOut)
+async def upsert_byok(
+    payload: BYOKIn,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+    settings: Settings = Depends(get_settings),
+) -> BYOKOut:
+    if payload.api_key is not None and not payload.api_key.strip():
+        raise HTTPException(status_code=422, detail="api_key must not be empty")
+
+    cfg = await session.get(UserLLMConfig, current_user.id)
+    if cfg is None:
+        if payload.api_key is None:
+            raise HTTPException(status_code=422, detail="api_key is required on initial BYOK setup")
+        cfg = UserLLMConfig(
+            user_id=current_user.id,
+            is_enabled=payload.is_enabled,
+            base_url=payload.base_url,
+            api_key_encrypted=encrypt_secret(payload.api_key.strip(), settings.secret_key, current_user.id),
+            model_name=payload.model_name.strip(),
+            vision_enabled=payload.vision_enabled,
+        )
+        session.add(cfg)
+    else:
+        cfg.is_enabled = payload.is_enabled
+        cfg.base_url = payload.base_url
+        cfg.model_name = payload.model_name.strip()
+        cfg.vision_enabled = payload.vision_enabled
+        if payload.api_key is not None:
+            cfg.api_key_encrypted = encrypt_secret(payload.api_key.strip(), settings.secret_key, current_user.id)
+
+    await session.commit()
+    return BYOKOut(
+        is_enabled=cfg.is_enabled,
+        base_url=cfg.base_url,
+        model_name=cfg.model_name,
+        vision_enabled=cfg.vision_enabled,
+        has_api_key=True,
+    )
+
+
+@router.get("/settings/byok", response_model=BYOKOut)
+async def get_byok(
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+) -> BYOKOut:
+    cfg = await session.get(UserLLMConfig, current_user.id)
+    if cfg is None:
+        raise HTTPException(status_code=404, detail="BYOK configuration not found")
+    return BYOKOut(
+        is_enabled=cfg.is_enabled,
+        base_url=cfg.base_url,
+        model_name=cfg.model_name,
+        vision_enabled=cfg.vision_enabled,
+        has_api_key=True,
+    )
+
+
+@router.delete("/settings/byok", status_code=204)
+async def delete_byok(
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+) -> Response:
+    cfg = await session.get(UserLLMConfig, current_user.id)
+    if cfg is not None:
+        await session.delete(cfg)
+        await session.commit()
+    return Response(status_code=204)

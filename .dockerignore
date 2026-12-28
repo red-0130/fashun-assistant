@@ -1,0 +1,11 @@
+.git
+.agents
+.gortex
+**/__pycache__
+**/.venv
+**/.pytest_cache
+frontend/node_modules
+frontend/dist
+data
+*.db
+.env

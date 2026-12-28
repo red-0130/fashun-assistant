@@ -1,0 +1,18 @@
+from typing import Literal
+
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    secret_key: str = Field(min_length=16)
+    database_url: str = "sqlite+aiosqlite:///./data/fashun.db"
+    jwt_expire_minutes: int = 60 * 24 * 7
+    cookie_secure: bool = False
+    storage_backend: Literal["local", "s3"] = "local"
+    storage_dir: str = "./data/blobs"
+    s3_bucket: str = ""
+    s3_endpoint_url: str | None = None
+    s3_region: str | None = None
