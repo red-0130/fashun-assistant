@@ -15,6 +15,7 @@ RUN uv sync --frozen --no-dev
 COPY backend/ .
 
 COPY --from=web /web/dist /app/web
+COPY scripts/ /app/scripts
 COPY Caddyfile /app/Caddyfile
 COPY docker/start.sh /app/start.sh
 
@@ -28,6 +29,7 @@ USER 10001
 ENV PATH="/app/backend/.venv/bin:${PATH}" \
     DATABASE_URL="sqlite+aiosqlite:////data/fashun.db" \
     STORAGE_DIR="/data/blobs" \
+    MODELS_DIR="/data/models" \
     BACKEND_HOST="127.0.0.1" \
     XDG_DATA_HOME="/tmp/caddy-data" \
     XDG_CONFIG_HOME="/tmp/caddy-config"

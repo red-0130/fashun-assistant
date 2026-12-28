@@ -9,6 +9,7 @@ from app.core.storage import StorageBackend, build_storage
 from app.db.session import build_engine
 from app.modules.auth.router import router as auth_router
 from app.modules.closet.router import router as closet_router
+from app.modules.scanner.router import router as scanner_router
 
 
 def create_app(
@@ -40,6 +41,7 @@ def create_app(
 
     api.include_router(auth_router)
     api.include_router(closet_router)
+    api.include_router(scanner_router)
     app.include_router(api)
     return app
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-mkdir -p "${STORAGE_DIR:-/data/blobs}"
+mkdir -p "${STORAGE_DIR:-/data/blobs}" "${MODELS_DIR:-/data/models}"
 
 cd /app/backend
 alembic upgrade head

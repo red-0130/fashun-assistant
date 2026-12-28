@@ -16,3 +16,6 @@ class Settings(BaseSettings):
     s3_bucket: str = ""
     s3_endpoint_url: str | None = None
     s3_region: str | None = None
+    models_dir: str = "./data/models"
+    vision_backend: Literal["auto", "onnx", "fixture"] = "auto"
+    vision_threads: int = 2

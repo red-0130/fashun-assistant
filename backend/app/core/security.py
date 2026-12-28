@@ -1,7 +1,13 @@
+import asyncio
+import ipaddress
 import os
+import socket
 import uuid
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
+import httpx
 import jwt
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError
@@ -75,3 +81,64 @@ def decrypt_secret(blob: bytes, secret_key: str, user_id: uuid.UUID) -> str:
     nonce, ciphertext = blob[:_NONCE_LEN], blob[_NONCE_LEN:]
     aesgcm = AESGCM(_derive_aes_key(secret_key))
     return aesgcm.decrypt(nonce, ciphertext, user_id.bytes).decode("utf-8")
+
+
+_NAT64_NETS = (
+    ipaddress.ip_network("64:ff9b::/96"),
+    ipaddress.ip_network("64:ff9b:1::/48"),
+)
+_ALLOWED_PORTS = {None, 80, 443}
+
+
+class SSRFError(ValueError):
+    """Raised when a URL scheme, port, credentials, or resolved IP is disallowed."""
+
+
+def is_public_unicast_ip(raw_ip: str) -> bool:
+    try:
+        ip = ipaddress.ip_address(raw_ip.split("%", 1)[0])
+    except ValueError:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    if isinstance(ip, ipaddress.IPv6Address) and any(ip in net for net in _NAT64_NETS):
+        return False
+    return (
+        ip.is_global
+        and not ip.is_multicast
+        and not ip.is_loopback
+        and not ip.is_private
+        and not ip.is_link_local
+        and not ip.is_reserved
+        and not ip.is_unspecified
+    )
+
+
+async def resolve_pinned_url_target(
+    raw_url: str,
+    resolver: Callable[..., Any] = socket.getaddrinfo,
+) -> tuple[httpx.URL, str, str]:
+    """Validate URL & all DNS answers; return (parsed_url, pinned_ip, host_header)."""
+    try:
+        url = httpx.URL(raw_url)
+    except httpx.InvalidURL as exc:
+        raise SSRFError("Invalid URL") from exc
+    if url.scheme not in {"http", "https"}:
+        raise SSRFError("Only http and https URLs are allowed")
+    if url.username or url.password:
+        raise SSRFError("Credentials in URL are not allowed")
+    if url.port not in _ALLOWED_PORTS or not url.host:
+        raise SSRFError("Disallowed host or port")
+
+    port = url.port or (443 if url.scheme == "https" else 80)
+    try:
+        infos = await asyncio.to_thread(resolver, url.host, port, type=socket.SOCK_STREAM)
+    except OSError as exc:
+        raise SSRFError("Failed to resolve host") from exc
+    ips = [info[4][0] for info in infos if info and info[4]]
+    if not ips or not all(is_public_unicast_ip(ip) for ip in ips):
+        raise SSRFError("Destination IP is not globally routable unicast")
+
+    host = f"[{url.host}]" if ":" in url.host else url.host
+    host_hdr = host if url.port is None else f"{host}:{url.port}"
+    return url, ips[0], host_hdr

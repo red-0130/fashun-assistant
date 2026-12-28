@@ -1,6 +1,6 @@
 # Fashun Assistant
 
-Milestone 1: foundation, auth, dual-profile persistence (SQLite default / PostgreSQL+pgvector), and single-container Podman/Docker deploy.
+Milestone 2: foundation, auth, dual-profile persistence (SQLite default / PostgreSQL+pgvector), non-LLM vision & garment scanning pipeline, and single-container Podman/Docker deploy.
 
 ## Local Dev
 
@@ -11,6 +11,12 @@ cp ../.env.example .env   # set SECRET_KEY (min 16 chars)
 uv sync
 uv run alembic upgrade head
 uv run uvicorn app.main:app --reload --port 8000
+```
+
+Optional local ONNX vision weights (~185 MB; falls back to deterministic fixture vision when absent):
+```bash
+cd backend
+uv run python ../scripts/download_models.py
 ```
 
 Frontend (`bun` only):
