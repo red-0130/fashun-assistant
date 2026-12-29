@@ -16,6 +16,7 @@ import {
   formatCategoryLabel,
   formatSlotLabel,
 } from "../components/Primitives";
+import { buildScanOverrides } from "../utils/garmentDraft";
 import { ScannerSheet } from "./ScannerSheet";
 
 export interface BuyNotScreenProps {
@@ -50,30 +51,6 @@ interface PairwiseItem {
   score: number;
 }
 
-function buildOverridesFromScan(scan: StagedScan): Record<string, unknown> {
-  const attrs = (scan.extracted_attributes_json ?? {}) as Record<string, unknown>;
-  const overrides: Record<string, unknown> = {};
-  const keys = [
-    "name",
-    "brand",
-    "slot",
-    "category",
-    "colors",
-    "pattern",
-    "formality",
-    "warmth_weight",
-    "weather_traits",
-    "seasons",
-    "purchase_price_cents",
-  ];
-  for (const key of keys) {
-    if (attrs[key] !== undefined && attrs[key] !== null) {
-      overrides[key] = attrs[key];
-    }
-  }
-  return overrides;
-}
-
 export function BuyNotScreen({
   onPromoted,
   onWishlisted,
@@ -91,7 +68,7 @@ export function BuyNotScreen({
     setError(null);
     setEvaluating(true);
     try {
-      const overrides = buildOverridesFromScan(readyScan);
+      const overrides = buildScanOverrides(readyScan);
       const res = await apiFetch<BuyOrNotVerdict>(
         `/api/v1/buy-or-not/${readyScan.id}/evaluate`,
         {
@@ -115,17 +92,14 @@ export function BuyNotScreen({
     setError(null);
     setSubmitting("wishlist");
     try {
-      const overrides = buildOverridesFromScan(scan);
+      const overrides = buildScanOverrides(scan);
       const item = await apiFetch<WishlistItem>(
         `/api/v1/buy-or-not/${scan.id}/wishlist`,
         {
           method: "POST",
           body: JSON.stringify({
-            name: typeof overrides.name === "string" ? overrides.name : undefined,
-            price_cents:
-              typeof overrides.purchase_price_cents === "number"
-                ? overrides.purchase_price_cents
-                : undefined,
+            name: overrides.name,
+            price_cents: overrides.purchase_price_cents ?? undefined,
             attribute_overrides: overrides,
           }),
         },
@@ -145,7 +119,7 @@ export function BuyNotScreen({
     setError(null);
     setSubmitting("promote");
     try {
-      const overrides = buildOverridesFromScan(scan);
+      const overrides = buildScanOverrides(scan);
       const garment = await apiFetch<Garment>(
         `/api/v1/buy-or-not/${scan.id}/promote`,
         {

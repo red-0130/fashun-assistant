@@ -8,8 +8,12 @@ import {
 } from "./components/Primitives";
 import type { Garment, LLMStatus } from "./api/client";
 import { ClosetScreen } from "./screens/ClosetScreen";
-import { buildGarmentPatchPayload, GarmentEditSheet } from "./screens/GarmentEditSheet";
-import { diffRefinedAttributes, getRefineButtonState } from "./screens/ScannerSheet";
+import { GarmentEditSheet } from "./screens/GarmentEditSheet";
+import {
+  buildGarmentPayload,
+  diffRefinedAttributes,
+  getRefineButtonState,
+} from "./utils/garmentDraft";
 import { clampCropBox } from "./utils/image";
 import { isIosBrowser, isStandaloneDisplay } from "./utils/pwa";
 
@@ -244,8 +248,8 @@ describe("Garment edit and delete-move", () => {
     updated_at: "2026-12-01T00:00:00Z",
   };
 
-  test("buildGarmentPatchPayload validates, trims, clears blanks, and normalizes colors", () => {
-    const empty = buildGarmentPatchPayload({
+  test("buildGarmentPayload validates, trims, clears blanks, and normalizes colors", () => {
+    const empty = buildGarmentPayload({
       name: "   ",
       brand: "",
       slot: "base_top",
@@ -260,7 +264,7 @@ describe("Garment edit and delete-move", () => {
     });
     expect(empty.error).toBe("Name is required.");
 
-    const negPrice = buildGarmentPatchPayload({
+    const negPrice = buildGarmentPayload({
       name: "Tee",
       brand: "",
       slot: "base_top",
@@ -275,7 +279,7 @@ describe("Garment edit and delete-move", () => {
     });
     expect(negPrice.error).toBe("Price must be a non-negative number.");
 
-    const ok = buildGarmentPatchPayload({
+    const ok = buildGarmentPayload({
       name: "  Heavyweight Tee  ",
       brand: "   ",
       slot: "base_top",
@@ -292,11 +296,11 @@ describe("Garment edit and delete-move", () => {
       priceInput: "  ",
     });
     expect(ok.error).toBeNull();
-    expect(ok.payload.name).toBe("Heavyweight Tee");
-    expect(ok.payload.brand).toBeNull();
-    expect(ok.payload.purchase_price_cents).toBeNull();
-    expect(ok.payload.category).toBe("t_shirt");
-    expect(ok.payload.colors).toEqual([
+    expect(ok.payload?.name).toBe("Heavyweight Tee");
+    expect(ok.payload?.brand).toBeNull();
+    expect(ok.payload?.purchase_price_cents).toBeNull();
+    expect(ok.payload?.category).toBe("t_shirt");
+    expect(ok.payload?.colors).toEqual([
       { hex: "#112233", ratio: 0.75 },
       { hex: "#445566", ratio: 0.25 },
     ]);
