@@ -84,13 +84,14 @@
   #root {
     min-height: 100dvh;
   }
+}
 
-  @media (max-width: 1023px) {
-    input,
-    select,
-    textarea {
-      font-size: 16px;
-    }
+/* Unlayered so it beats Tailwind @layer utilities (e.g. text-sm) and prevents iOS focus-zoom */
+@media (max-width: 1023px), (any-pointer: coarse) {
+  input,
+  select,
+  textarea {
+    font-size: max(16px, 1rem);
   }
 }
 
