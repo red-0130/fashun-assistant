@@ -124,21 +124,6 @@ def _is_complementary(candidate_slot: str, item_slot: str) -> bool:
     return True
 
 
-def _pairwise_score(candidate: Any, other: Any, registry: Any) -> float:
-    items = {str(candidate.slot): candidate, str(other.slot): other}
-    w_sum = 0.0
-    weighted = 0.0
-    for rule in registry.scoring_rules:
-        if rule.rule_id not in _PAIRWISE_RULE_IDS:
-            continue
-        rs = rule.evaluate(items, {})
-        score = float(rs["score"] if isinstance(rs, dict) else rs.score)
-        weight = float(rs["weight"] if isinstance(rs, dict) else rs.weight)
-        w_sum += weight
-        weighted += weight * score
-    return round(weighted / w_sum, 2) if w_sum > 0 else 75.0
-
-
 def _compute_duplicates(
     candidate: Any, active_closet: list[Any]
 ) -> tuple[float, list[dict[str, Any]]]:
@@ -198,10 +183,15 @@ async def evaluate_buy_or_not(
     is_bootstrapping = len(complementary) < BOOTSTRAP_MIN_COMPLEMENTARY
     pairwise_compatibility: list[dict[str, Any]] = []
     unlocked_by_sig: dict[frozenset[uuid.UUID], tuple[Any, float]] = {}
+    solver = OutfitSolver(registry)
 
     if is_bootstrapping:
         for g in complementary:
-            pw_score = _pairwise_score(candidate, g, registry)
+            pw_score, _ = solver.score_items(
+                {str(candidate.slot): candidate, str(g.slot): g},
+                rule_ids=_PAIRWISE_RULE_IDS,
+                empty_default=75.0,
+            )
             pairwise_compatibility.append(
                 {
                     "garment_id": str(g.id),
@@ -223,7 +213,6 @@ async def evaluate_buy_or_not(
         unlocked_count = 0
         sample_outfits: list[dict[str, Any]] = []
     else:
-        solver = OutfitSolver(registry)
         solver_closet = [candidate, *active_closet]
         event = _event_for_formality(int(candidate.formality))
         temps = _weather_bands_for_candidate(str(candidate.slot), int(candidate.warmth_weight))

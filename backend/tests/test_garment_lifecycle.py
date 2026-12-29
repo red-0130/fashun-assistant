@@ -110,14 +110,6 @@ async def test_staged_scan_lifecycle_and_promotion_without_http(
     storage = app_instance.state.storage
     settings = app_instance.state.settings
     llm = app_instance.state.llm
-    events = app_instance.state.events
-
-    fired: list[str] = []
-
-    async def _on_event(**_kw: object) -> None:
-        fired.append("ok")
-
-    events.subscribe("garment.created", _on_event)
 
     async with app_instance.state.session_maker() as session:
         with pytest.raises(GarmentValidationError):
@@ -165,11 +157,9 @@ async def test_staged_scan_lifecycle_and_promotion_without_http(
             scan.id,
             user.id,
             overrides=GarmentAttributesPatch(name="Preserved Blazer"),
-            events=events,
         )
         assert garment.name == "Preserved Blazer"
         assert garment.seasons_json == ["spring", "autumn"]
-        assert fired == ["ok"]
 
         with pytest.raises(GarmentNotFoundError):
             await scanner_service.get_active_scan(session, scan.id, user.id)
@@ -216,18 +206,6 @@ async def test_closet_service_patch_archive_and_hard_delete_conflict(
     storage = app_instance.state.storage
     settings = app_instance.state.settings
     llm = app_instance.state.llm
-    events = app_instance.state.events
-
-    fired: list[str] = []
-
-    async def _on_updated(**_kw: object) -> None:
-        fired.append("updated")
-
-    async def _on_archived(**_kw: object) -> None:
-        fired.append("archived")
-
-    events.subscribe("garment.updated", _on_updated)
-    events.subscribe("garment.archived", _on_archived)
 
     async with app_instance.state.session_maker() as session:
         scan, _ = await scanner_service.create_staged_scan(
@@ -260,11 +238,9 @@ async def test_closet_service_patch_archive_and_hard_delete_conflict(
                 category="blazer",
                 colors=[ColorSwatchIn(hex="#ff0000", ratio=1.0)],
             ),
-            events=events,
         )
         assert patched.name == "Red Blazer"
         assert patched.primary_is_neutral is False
-        assert fired == ["updated"]
 
         # Link to saved outfit -> hard delete raises GarmentConflictError and preserves blobs
         outfit = SavedOutfit(
@@ -294,9 +270,8 @@ async def test_closet_service_patch_archive_and_hard_delete_conflict(
 
         # Soft delete archives cleanly
         await closet_service.delete_garment(
-            session, storage, gid, user.id, hard=False, events=events
+            session, storage, gid, user.id, hard=False
         )
-        assert fired == ["updated", "archived"]
         assert await closet_service.list_garments(session, user.id, status="active") == []
         archived = await closet_service.list_garments(session, user.id, status="archived")
         assert [g.id for g in archived] == [gid]

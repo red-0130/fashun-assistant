@@ -5,7 +5,6 @@ from typing import TYPE_CHECKING
 from app.plugins.protocols import (
     ConditionPlugin,
     ConditionUISchema,
-    FeatureModule,
     ScoringRulePlugin,
 )
 
@@ -17,7 +16,6 @@ class PluginRegistry:
     def __init__(self) -> None:
         self._conditions: dict[str, ConditionPlugin] = {}
         self._scoring_rules: dict[str, ScoringRulePlugin] = {}
-        self._feature_modules: dict[str, FeatureModule] = {}
 
     def register_condition(self, plugin: ConditionPlugin) -> None:
         if plugin.condition_id in self._conditions:
@@ -29,11 +27,6 @@ class PluginRegistry:
             raise ValueError(f"Duplicate scoring rule id: {rule.rule_id!r}")
         self._scoring_rules[rule.rule_id] = rule
 
-    def register_feature_module(self, module: FeatureModule) -> None:
-        if module.module_id in self._feature_modules:
-            raise ValueError(f"Duplicate feature module id: {module.module_id!r}")
-        self._feature_modules[module.module_id] = module
-
     @property
     def conditions(self) -> list[ConditionPlugin]:
         return sorted(
@@ -43,10 +36,6 @@ class PluginRegistry:
     @property
     def scoring_rules(self) -> list[ScoringRulePlugin]:
         return list(self._scoring_rules.values())
-
-    @property
-    def feature_modules(self) -> list[FeatureModule]:
-        return list(self._feature_modules.values())
 
     def get_condition(self, condition_id: str) -> ConditionPlugin | None:
         return self._conditions.get(condition_id)

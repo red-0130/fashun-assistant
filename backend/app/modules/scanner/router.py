@@ -3,7 +3,7 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -167,7 +167,6 @@ async def refine_scan_ai(
 async def commit_scan(
     scan_id: uuid.UUID,
     payload: GarmentAttributesIn,
-    request: Request,
     current_user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_session),
 ) -> GarmentOut:
@@ -176,6 +175,5 @@ async def commit_scan(
         scan_id,
         current_user.id,
         commit=payload,
-        events=getattr(request.app.state, "events", None),
     )
     return GarmentOut.model_validate(garment)

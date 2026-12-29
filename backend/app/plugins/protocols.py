@@ -56,17 +56,3 @@ class ScoringRulePlugin(Protocol):
     def evaluate(
         self, items_by_slot: dict[str, Any], directives: dict[str, Any]
     ) -> RuleScore: ...
-
-
-class VisionProvider(Protocol):
-    provider_id: str
-
-    async def extract(self, image_bytes: bytes, **kwargs: Any) -> dict[str, Any]: ...
-
-
-class FeatureModule(Protocol):
-    module_id: str
-
-    def register_routes(self, api_router: Any) -> None: ...
-
-    def subscribe_events(self, event_bus: Any) -> None: ...

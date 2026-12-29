@@ -236,7 +236,6 @@ async def save_to_wishlist(
 @router.post("/buy-or-not/{scan_id}/promote", response_model=GarmentOut, status_code=201)
 async def promote_to_closet(
     scan_id: uuid.UUID,
-    request: Request,
     payload: GarmentAttributesPatch | None = Body(default=None),
     current_user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_session),
@@ -246,7 +245,6 @@ async def promote_to_closet(
         scan_id,
         current_user.id,
         overrides=payload,
-        events=getattr(request.app.state, "events", None),
     )
     return GarmentOut.model_validate(garment)
 

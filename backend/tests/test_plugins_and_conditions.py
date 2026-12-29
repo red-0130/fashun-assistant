@@ -7,7 +7,6 @@ import httpx
 import numpy as np
 import pytest
 
-from app.core.events import DomainEventBus
 from app.plugins.conditions import (
     AvailabilityCondition,
     ColorHarmonyCondition,
@@ -32,23 +31,6 @@ def _garment(**overrides):
     }
     defaults.update(overrides)
     return SimpleNamespace(**defaults)
-
-
-def test_event_bus_sync_and_async():
-    bus = DomainEventBus()
-    seen: list[tuple[str, int]] = []
-
-    def sync_handler(value: int) -> None:
-        seen.append(("sync", value))
-
-    async def async_handler(value: int) -> None:
-        seen.append(("async", value))
-
-    bus.subscribe("garment.created", sync_handler)
-    bus.subscribe("garment.created", async_handler)
-    asyncio.run(bus.emit("garment.created", value=7))
-
-    assert seen == [("sync", 7), ("async", 7)]
 
 
 def test_registry_duplicate_guard_and_priority_order():

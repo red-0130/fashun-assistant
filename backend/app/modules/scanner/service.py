@@ -11,7 +11,6 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings
-from app.core.events import DomainEventBus
 from app.core.garment import (
     GarmentAttributesIn,
     GarmentAttributesPatch,
@@ -299,7 +298,6 @@ async def promote_staged_scan(
     *,
     commit: GarmentAttributesIn | None = None,
     overrides: GarmentAttributesPatch | None = None,
-    events: DomainEventBus | None = None,
 ) -> Garment:
     """Transactionally promote an active StagedScan to a Garment."""
     scan = await get_active_scan(session, scan_id, user_id)
@@ -367,6 +365,4 @@ async def promote_staged_scan(
     await session.delete(scan)
     await session.commit()
     await session.refresh(garment)
-    if events is not None:
-        await events.emit("garment.created", user_id=user_id, garment_id=garment.id)
     return garment

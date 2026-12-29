@@ -209,15 +209,6 @@ async def generate_outfits(
     except SolverValidationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-    events = getattr(request.app.state, "events", None)
-    if events is not None:
-        await events.emit(
-            "outfit.generated",
-            user_id=current_user.id,
-            count=len(result.outfits),
-            anchor_garment_ids=[str(g.id) for g in anchors],
-        )
-
     out_outfits = [_to_generated_outfit_out(o) for o in result.outfits]
     stylist_note: str | None = None
     ai_status = "disabled"
@@ -276,7 +267,6 @@ async def reroll_slot(
 @router.post("/outfits", response_model=SavedOutfitOut, status_code=201)
 async def save_outfit(
     payload: SaveOutfitIn,
-    request: Request,
     current_user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_session),
 ) -> SavedOutfitOut:
@@ -332,10 +322,6 @@ async def save_outfit(
 
     await session.commit()
     await session.refresh(outfit)
-
-    events = getattr(request.app.state, "events", None)
-    if events is not None:
-        await events.emit("outfit.saved", user_id=current_user.id, outfit_id=outfit.id)
 
     return await _hydrate_outfit(session, outfit)
 

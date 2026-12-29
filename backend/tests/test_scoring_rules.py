@@ -3,29 +3,10 @@
 from __future__ import annotations
 
 import math
-import sys
-import types
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from pydantic import BaseModel
-
-# protocols.py is owned by the plugins worker branch; shim only when absent.
-if "app.plugins.protocols" not in sys.modules:
-    try:
-        import app.plugins.protocols  # noqa: F401
-    except ImportError:
-        _proto = types.ModuleType("app.plugins.protocols")
-
-        class _RuleScore(BaseModel):
-            rule_id: str
-            score: float
-            weight: float
-            reasons: list[str]
-
-        _proto.RuleScore = _RuleScore  # type: ignore[attr-defined]
-        sys.modules["app.plugins.protocols"] = _proto
 
 from app.plugins.scoring import (
     ColorHarmonyRule,
@@ -302,12 +283,16 @@ class TestVibeAffinityRule:
         res = self.rule.evaluate(items, {"mood_clip_vector": ctx})
         assert res.score == pytest.approx(expected)
 
-        # Verify precomputed cos_matrix fast path matches
-        mat = np.array([[1.0, 0.8], [0.8, 1.0]], dtype=np.float32)
-        fast = self.rule.score_fast(
-            items,
-            {"mood_clip_vector": ctx},
-            cos_matrix=mat,
-            id_to_idx={"a": 0, "b": 1},
-        )
-        assert fast == pytest.approx(expected)
+        garments = list(items.values())
+
+        # Single mood_clip_vector: prepare() matches stateless evaluate
+        prepared_single = self.rule.prepare(garments, {"mood_clip_vector": ctx})
+        assert prepared_single.score_fast(items, {"mood_clip_vector": ctx}) == pytest.approx(expected)
+        assert prepared_single.evaluate(items, {"mood_clip_vector": ctx}).score == pytest.approx(expected)
+
+        # Both mood_clip_vector and context_clip_vector (different vectors): prepare() matches stateless evaluate
+        both_directives = {"mood_clip_vector": e1, "context_clip_vector": e2}
+        expected_both = self.rule.evaluate(items, both_directives).score
+        prepared_both = self.rule.prepare(garments, both_directives)
+        assert prepared_both.score_fast(items, both_directives) == pytest.approx(expected_both)
+        assert prepared_both.evaluate(items, both_directives).score == pytest.approx(expected_both)

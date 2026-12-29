@@ -7,7 +7,6 @@ from sqlalchemy import or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.events import DomainEventBus
 from app.core.garment import (
     BodySlot,
     GarmentConflictError,
@@ -78,8 +77,6 @@ async def patch_garment(
     garment_id: uuid.UUID,
     user_id: uuid.UUID,
     payload: GarmentPatchIn,
-    *,
-    events: DomainEventBus | None = None,
 ) -> Garment:
     garment = await get_owned_or_raise(session, Garment, garment_id, user_id)
     fields = payload.model_fields_set
@@ -126,8 +123,6 @@ async def patch_garment(
 
     await session.commit()
     await session.refresh(garment)
-    if events is not None:
-        await events.emit("garment.updated", user_id=user_id, garment_id=garment.id)
     return garment
 
 
@@ -166,14 +161,11 @@ async def delete_garment(
     user_id: uuid.UUID,
     *,
     hard: bool = False,
-    events: DomainEventBus | None = None,
 ) -> None:
     garment = await get_owned_or_raise(session, Garment, garment_id, user_id)
     if not hard:
         garment.status = "archived"
         await session.commit()
-        if events is not None:
-            await events.emit("garment.archived", user_id=user_id, garment_id=garment.id)
         return
 
     image_keys = (garment.original_image_key, garment.cutout_image_key, garment.thumb_image_key)

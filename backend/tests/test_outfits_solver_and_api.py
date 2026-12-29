@@ -1,11 +1,8 @@
 from __future__ import annotations
 
-import math
 import time
 import uuid
-from dataclasses import dataclass, field
 from types import SimpleNamespace
-from typing import Any
 
 import httpx
 import numpy as np
@@ -13,13 +10,16 @@ import pytest
 from fastapi import FastAPI
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
+from app.config import Settings
 from app.core.vector import EMBEDDING_DIM
 from app.modules.outfits.solver import (
     CORE_SLOTS,
     OutfitSolver,
     SolverValidationError,
 )
-from tests.conftest import register_user, seed_garment
+from app.plugins.registry import build_default_registry
+from app.plugins.scoring.vibe_rule import VibeAffinityRule
+from tests.conftest import TEST_SECRET_KEY, register_user, seed_garment
 
 
 def _make_garment(
@@ -71,233 +71,14 @@ def _make_garment(
     )
 
 
-@dataclass
-class _StubSchema:
-    condition_id: str
-    default_value: dict[str, Any] = field(default_factory=dict)
-
-
-class _StubAvailability:
-    condition_id = "availability"
-    priority = 10
-
-    def ui_schema(self) -> _StubSchema:
-        return _StubSchema(self.condition_id, {"only_clean": True})
-
-    async def resolve_context(self, raw_params: dict[str, Any], _user_ctx: dict[str, Any]) -> dict[str, Any]:
-        return {"only_clean": bool(raw_params.get("only_clean", True))}
-
-    def adjust_slot_policy(self, _ctx: dict[str, Any], policy: Any) -> Any:
-        return policy
-
-    def allows_garment(self, g: Any, ctx: dict[str, Any]) -> tuple[bool, str | None]:
-        if g.status != "active":
-            return False, "archived"
-        if ctx["only_clean"] and not g.is_available:
-            return False, "in_laundry"
-        return True, None
-
-    def scoring_directives(self, _ctx: dict[str, Any]) -> dict[str, Any]:
-        return {}
-
-
-class _StubWeather:
-    condition_id = "weather"
-    priority = 20
-
-    def ui_schema(self) -> _StubSchema:
-        return _StubSchema(
-            self.condition_id,
-            {"mode": "preset", "temp_c": 20.0, "precip": "none", "windy": False},
+def _real_registry():
+    return build_default_registry(
+        Settings(
+            _env_file=None,  # type: ignore[call-arg]
+            secret_key=TEST_SECRET_KEY,
+            vision_backend="fixture",
+            models_dir="/nonexistent",
         )
-
-    async def resolve_context(self, raw_params: dict[str, Any], _user_ctx: dict[str, Any]) -> dict[str, Any]:
-        return {
-            "temp_c": float(raw_params.get("temp_c", 20.0)),
-            "precip": raw_params.get("precip", "none"),
-            "windy": bool(raw_params.get("windy", False)),
-        }
-
-    def adjust_slot_policy(self, ctx: dict[str, Any], policy: Any) -> Any:
-        temp_c = ctx["temp_c"]
-        precip = ctx["precip"]
-        policy.warmth_tolerance = 1.5
-        if temp_c >= 27:
-            policy.target_torso_warmth = 1.5
-            policy.forbidden_slots.update({"mid_layer", "outerwear"})
-        elif temp_c >= 20:
-            policy.target_torso_warmth = 2.2
-            if precip in ("rain", "snow") and temp_c < 22:
-                policy.required_slots.add("outerwear")
-        elif temp_c >= 14:
-            policy.target_torso_warmth = 4.2
-            policy.optional_slots.update({"mid_layer", "outerwear"})
-            if precip != "none" or ctx["windy"]:
-                policy.required_slots.add("outerwear")
-        elif temp_c >= 7:
-            policy.target_torso_warmth = 6.5
-            policy.required_slots.add("outerwear")
-            policy.optional_slots.update({"mid_layer", "headwear", "accessory"})
-        else:
-            policy.target_torso_warmth = 8.5
-            policy.required_slots.add("outerwear")
-            policy.optional_slots.update({"mid_layer", "headwear", "accessory"})
-        return policy
-
-    def allows_garment(self, g: Any, ctx: dict[str, Any]) -> tuple[bool, str | None]:
-        traits = set(g.weather_traits_json or ())
-        if ctx["precip"] in ("rain", "snow") and ({"delicate_suede", "open_toe"} & traits):
-            return False, "precip"
-        if ctx["temp_c"] < 14 and "open_toe" in traits:
-            return False, "cold"
-        return True, None
-
-    def scoring_directives(self, ctx: dict[str, Any]) -> dict[str, Any]:
-        return {
-            "temp_c": ctx["temp_c"],
-            "precip": ctx["precip"],
-            "prefer_water_resistant": ctx["precip"] in ("rain", "snow"),
-            "prefer_breathable": ctx["temp_c"] >= 26,
-        }
-
-
-class _StubEvent:
-    condition_id = "event_type"
-    priority = 30
-
-    def ui_schema(self) -> _StubSchema:
-        return _StubSchema(self.condition_id, {"event": "casual"})
-
-    async def resolve_context(self, raw_params: dict[str, Any], _user_ctx: dict[str, Any]) -> dict[str, Any]:
-        return {"event": raw_params.get("event", "casual")}
-
-    def adjust_slot_policy(self, _ctx: dict[str, Any], policy: Any) -> Any:
-        return policy
-
-    def allows_garment(self, _g: Any, _ctx: dict[str, Any]) -> tuple[bool, str | None]:
-        return True, None
-
-    def scoring_directives(self, _ctx: dict[str, Any]) -> dict[str, Any]:
-        return {"target_formality": 3.0}
-
-
-class _StubMood:
-    condition_id = "mood"
-    priority = 40
-
-    def ui_schema(self) -> _StubSchema:
-        return _StubSchema(self.condition_id, {"mood": "minimalist"})
-
-    async def resolve_context(self, raw_params: dict[str, Any], _user_ctx: dict[str, Any]) -> dict[str, Any]:
-        return {"mood": raw_params.get("mood", "minimalist")}
-
-    def adjust_slot_policy(self, _ctx: dict[str, Any], policy: Any) -> Any:
-        return policy
-
-    def allows_garment(self, _g: Any, _ctx: dict[str, Any]) -> tuple[bool, str | None]:
-        return True, None
-
-    def scoring_directives(self, ctx: dict[str, Any]) -> dict[str, Any]:
-        vec = np.ones(EMBEDDING_DIM, dtype=np.float32)
-        vec /= float(np.linalg.norm(vec))
-        return {"mood": ctx["mood"], "mood_clip_vector": vec}
-
-
-class _StubHarmony:
-    condition_id = "color_harmony"
-    priority = 50
-
-    def ui_schema(self) -> _StubSchema:
-        return _StubSchema(self.condition_id, {"mode": "auto"})
-
-    async def resolve_context(self, raw_params: dict[str, Any], _user_ctx: dict[str, Any]) -> dict[str, Any]:
-        return {"mode": raw_params.get("mode", "auto")}
-
-    def adjust_slot_policy(self, _ctx: dict[str, Any], policy: Any) -> Any:
-        return policy
-
-    def allows_garment(self, _g: Any, _ctx: dict[str, Any]) -> tuple[bool, str | None]:
-        return True, None
-
-    def scoring_directives(self, ctx: dict[str, Any]) -> dict[str, Any]:
-        return {"harmony_mode": ctx["mode"]}
-
-
-class _StubColorRule:
-    rule_id = "color"
-    default_weight = 0.30
-
-    def score_fast(self, items: dict[str, Any], _directives: dict[str, Any]) -> float:
-        neutrals = sum(1 for g in items.values() if g.primary_is_neutral)
-        return 92.0 if neutrals >= len(items) - 1 else 78.0
-
-    def evaluate(self, items: dict[str, Any], directives: dict[str, Any]) -> dict[str, Any]:
-        return {
-            "rule_id": self.rule_id,
-            "score": self.score_fast(items, directives),
-            "weight": self.default_weight,
-            "reasons": ["stub color"],
-        }
-
-
-class _StubThermalRule:
-    rule_id = "thermal"
-    default_weight = 0.25
-
-    def score_fast(self, items: dict[str, Any], directives: dict[str, Any]) -> float:
-        target = float(directives.get("target_torso_warmth", 2.2))
-        tol = float(directives.get("warmth_tolerance", 1.5))
-        w = sum(g.warmth_weight for s, g in items.items() if s in ("base_top", "one_piece", "mid_layer", "outerwear"))
-        return 100.0 * math.exp(-((w - target) ** 2) / (2.0 * tol * tol))
-
-    def evaluate(self, items: dict[str, Any], directives: dict[str, Any]) -> dict[str, Any]:
-        return {
-            "rule_id": self.rule_id,
-            "score": self.score_fast(items, directives),
-            "weight": self.default_weight,
-            "reasons": ["stub thermal"],
-        }
-
-
-class _StubFormalityRule:
-    rule_id = "formality"
-    default_weight = 0.20
-
-    def score_fast(self, items: dict[str, Any], directives: dict[str, Any]) -> float:
-        vals = [g.formality for g in items.values()]
-        if not vals:
-            return 100.0
-        target = float(directives.get("target_formality", 3.0))
-        mean = sum(vals) / len(vals)
-        delta = max(vals) - min(vals)
-        return max(0.0, 100.0 - 18.0 * max(0.0, abs(mean - target) - 0.5) - max(0.0, (delta - 1.0) * 25.0))
-
-    def evaluate(self, items: dict[str, Any], directives: dict[str, Any]) -> dict[str, Any]:
-        return {
-            "rule_id": self.rule_id,
-            "score": self.score_fast(items, directives),
-            "weight": self.default_weight,
-            "reasons": ["stub formality"],
-        }
-
-
-class _StubVibeRule:
-    rule_id = "vibe"
-    default_weight = 0.25
-
-    def evaluate(self, _items: dict[str, Any], _directives: dict[str, Any]) -> dict[str, Any]:
-        return {
-            "rule_id": self.rule_id,
-            "score": 72.5,
-            "weight": self.default_weight,
-            "reasons": ["stub vibe"],
-        }
-
-
-def _stub_registry() -> SimpleNamespace:
-    return SimpleNamespace(
-        conditions=[_StubAvailability(), _StubWeather(), _StubEvent(), _StubMood(), _StubHarmony()],
-        scoring_rules=[_StubColorRule(), _StubThermalRule(), _StubFormalityRule(), _StubVibeRule()],
     )
 
 
@@ -312,7 +93,7 @@ async def test_solver_multi_anchor_and_in_laundry_override() -> None:
     bottom = _make_garment(slot="bottom", category="jeans", is_available=True)
     shoe = _make_garment(slot="footwear", category="low_top_sneakers", is_available=True)
 
-    solver = OutfitSolver(_stub_registry())
+    solver = OutfitSolver(_real_registry())
     result = await solver.solve(
         [dirty_top, clean_top, bottom, shoe],
         anchor_garments=[dirty_top, bottom],
@@ -332,7 +113,7 @@ async def test_solver_conflicting_anchors_raise() -> None:
     bottom = _make_garment(slot="bottom", category="jeans")
     top1 = _make_garment(slot="base_top", category="t_shirt")
     top2 = _make_garment(slot="base_top", category="polo")
-    solver = OutfitSolver(_stub_registry())
+    solver = OutfitSolver(_real_registry())
 
     with pytest.raises(SolverValidationError):
         await solver.solve([dress, bottom], anchor_garments=[dress, bottom])
@@ -350,7 +131,7 @@ async def test_solver_layering_invariants() -> None:
     coat = _make_garment(slot="outerwear", category="wool_coat", warmth_weight=5)
     shoe = _make_garment(slot="footwear", category="chelsea_boots", warmth_weight=3)
 
-    solver = OutfitSolver(_stub_registry())
+    solver = OutfitSolver(_real_registry())
     result = await solver.solve(
         [top, bottom, dress, hoodie, blazer, coat, shoe],
         conditions={"weather": {"mode": "preset", "temp_c": 6.0, "precip": "none"}},
@@ -373,7 +154,7 @@ async def test_solver_closet_gap_returns_partial_outfit() -> None:
     bottom = _make_garment(slot="bottom", category="jeans", warmth_weight=2)
     shoe = _make_garment(slot="footwear", category="chelsea_boots", warmth_weight=3)
 
-    solver = OutfitSolver(_stub_registry())
+    solver = OutfitSolver(_real_registry())
     # Cold rain requires outerwear, but none exists in closet
     result = await solver.solve(
         [top, bottom, shoe],
@@ -389,7 +170,7 @@ async def test_solver_mmr_diversity_and_reroll() -> None:
     tops = [_make_garment(slot="base_top", category="t_shirt", warmth_weight=2) for _ in range(4)]
     bottoms = [_make_garment(slot="bottom", category="chinos", warmth_weight=2) for _ in range(4)]
     shoes = [_make_garment(slot="footwear", category="loafers", warmth_weight=2) for _ in range(3)]
-    solver = OutfitSolver(_stub_registry())
+    solver = OutfitSolver(_real_registry())
 
     result = await solver.solve(tops + bottoms + shoes, limit=4)
     assert len(result.outfits) == 4
@@ -439,7 +220,7 @@ async def test_solver_performance_under_80ms_on_300_items() -> None:
             )
     assert len(closet) == 300
 
-    solver = OutfitSolver(_stub_registry())
+    solver = OutfitSolver(_real_registry())
     conditions = {
         "availability": {"only_clean": True},
         "weather": {"mode": "preset", "temp_c": 10.0, "precip": "rain", "windy": True},
@@ -453,6 +234,36 @@ async def test_solver_performance_under_80ms_on_300_items() -> None:
 
     assert len(result.outfits) == 10
     assert elapsed_ms < 80.0, f"Solver took {elapsed_ms:.2f}ms (budget: <80ms)"
+
+
+def test_solver_stage1_stage2_vibe_parity_with_dual_context_vectors() -> None:
+    rng = np.random.default_rng(7)
+
+    def _unit_vec() -> np.ndarray:
+        v = rng.normal(size=EMBEDDING_DIM).astype(np.float32)
+        return v / float(np.linalg.norm(v))
+
+    top = _make_garment(slot="base_top", category="t_shirt", embedding=_unit_vec())
+    bottom = _make_garment(slot="bottom", category="jeans", embedding=_unit_vec())
+    shoe = _make_garment(slot="footwear", category="low_top_sneakers", embedding=_unit_vec())
+    items = [top, bottom, shoe]
+    items_by_slot = {"base_top": top, "bottom": bottom, "footwear": shoe}
+
+    directives = {
+        "mood_clip_vector": _unit_vec(),
+        "context_clip_vector": _unit_vec(),
+    }
+
+    solver = OutfitSolver(_real_registry())
+    prepared_rules, w_sum = solver._prepare_rules(items, directives)
+    fast_score = solver._fast_score(items_by_slot, directives, prepared_rules, w_sum)
+    full_score, breakdown = solver.score_items(
+        items_by_slot, directives, prepared_rules=prepared_rules
+    )
+
+    assert round(fast_score, 2) == pytest.approx(full_score, abs=1e-6)
+    expected_vibe = VibeAffinityRule().evaluate(items_by_slot, directives).score
+    assert breakdown["vibe"]["score"] == pytest.approx(expected_vibe, abs=1e-4)
 
 
 @pytest.mark.anyio

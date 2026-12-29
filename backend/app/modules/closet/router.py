@@ -66,7 +66,6 @@ async def get_garment(
 async def patch_garment(
     garment_id: uuid.UUID,
     payload: GarmentPatchIn,
-    request: Request,
     current_user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_session),
 ) -> GarmentOut:
@@ -75,7 +74,6 @@ async def patch_garment(
         garment_id,
         current_user.id,
         payload,
-        events=getattr(request.app.state, "events", None),
     )
     return GarmentOut.model_validate(garment)
 
@@ -97,7 +95,6 @@ async def refine_garment_ai(
 @router.delete("/garments/{garment_id}", status_code=204)
 async def delete_garment(
     garment_id: uuid.UUID,
-    request: Request,
     hard: bool = False,
     current_user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_session),
@@ -109,7 +106,6 @@ async def delete_garment(
         garment_id,
         current_user.id,
         hard=hard,
-        events=getattr(request.app.state, "events", None),
     )
     return Response(status_code=204)
 

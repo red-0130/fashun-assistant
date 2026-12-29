@@ -381,14 +381,7 @@ async def test_ephemeral_isolation_wishlist_copy_promote_discard_and_gc(
     with pytest.raises(FileNotFoundError):
         await storage.get(wish["cutout_image_key"])
 
-    # Create another scan, promote to closet, verify garment.created event + scan removed
-    fired: list[str] = []
-
-    async def _on_created(**_kw: object) -> None:
-        fired.append("garment.created")
-
-    app_instance.state.events.subscribe("garment.created", _on_created)
-
+    # Create another scan, promote to closet, verify scan removed
     async with app_instance.state.session_maker() as session:
         scan2 = await _add_staged_scan(
             session, app_instance, uid_a, slot="outerwear", category="blazer", formality=4, warmth_weight=3
@@ -406,7 +399,6 @@ async def test_ephemeral_isolation_wishlist_copy_promote_discard_and_gc(
     assert promoted.json()["name"] == "Bought Blazer"
     assert promoted.json()["purchase_price_cents"] == 22000
     assert promoted.json()["seasons_json"] == ["spring", "autumn", "winter"]
-    assert fired == ["garment.created"]
     assert (await client.get(f"/api/v1/scans/{scan2.id}", headers=ha)).status_code == 404
     assert len((await client.get("/api/v1/garments", headers=ha)).json()) == 1
 

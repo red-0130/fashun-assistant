@@ -8,7 +8,6 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.config import Settings
-from app.core.events import DomainEventBus
 from app.core.garment import (
     GarmentConflictError,
     GarmentNotFoundError,
@@ -83,7 +82,6 @@ def create_app(
     app.state.session_maker = session_maker
     app.state.storage = storage or build_storage(cfg)
     app.state.llm = llm_service or LLMService(cfg, session_maker)
-    app.state.events = DomainEventBus()
     app.state.registry = build_default_registry(cfg)
 
     api = APIRouter(prefix="/api/v1")
