@@ -12,7 +12,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.storage import StorageBackend
 from app.db.models import Garment, User
 from app.db.session import get_owned, get_session
-from app.modules.auth.deps import get_current_user, get_storage
+from app.llm.client import LLMService
+from app.llm.tasks import refine_scan_with_ai
+from app.modules.auth.deps import get_current_user, get_llm_service, get_storage
 from app.vision.color_oklch import hex_to_oklch_color
 from app.vision.fashion_clip import (
     SLOT_CATEGORIES,
@@ -205,6 +207,43 @@ async def patch_garment(
     if events is not None:
         await events.emit("garment.updated", user_id=current_user.id, garment_id=garment.id)
     return GarmentOut.model_validate(garment)
+
+
+class GarmentRefineOut(BaseModel):
+    ai_status: str
+    attributes: dict[str, Any]
+
+
+@router.post("/garments/{garment_id}/refine-ai", response_model=GarmentRefineOut)
+async def refine_garment_ai(
+    garment_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+    storage: StorageBackend = Depends(get_storage),
+    llm: LLMService = Depends(get_llm_service),
+) -> GarmentRefineOut:
+    garment = await get_owned(session, Garment, garment_id, current_user.id)
+    try:
+        cutout_webp = await storage.get(garment.cutout_image_key)
+    except (FileNotFoundError, ValueError) as exc:
+        raise HTTPException(status_code=404, detail="Garment cutout image not found") from exc
+
+    current_attrs: dict[str, Any] = {
+        "slot": garment.slot,
+        "category": garment.category,
+        "pattern": garment.pattern,
+        "formality": garment.formality,
+        "warmth_weight": garment.warmth_weight,
+        "weather_traits": list(garment.weather_traits_json or []),
+        "seasons": list(garment.seasons_json or []),
+    }
+    updated_attrs, ai_status = await refine_scan_with_ai(
+        llm, session, current_user, cutout_webp, current_attrs
+    )
+    return GarmentRefineOut(
+        ai_status=ai_status,
+        attributes=updated_attrs if updated_attrs is not None else current_attrs,
+    )
 
 
 @router.delete("/garments/{garment_id}", status_code=204)

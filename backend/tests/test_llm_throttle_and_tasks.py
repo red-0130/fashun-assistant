@@ -606,6 +606,82 @@ async def test_llm_status_vision_configured_flags(db_url: str, tmp_path: Path) -
         await app_srv.state.engine.dispose()
 
 
+@pytest.mark.anyio
+async def test_garment_refine_ai_previews_without_mutating_db(
+    db_url: str, tmp_path: Path
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return _ok_completion(
+            json.dumps(
+                {
+                    "category": "crewneck_sweater",
+                    "pattern": "striped",
+                    "formality": 3,
+                    "warmth_weight": 4,
+                    "weather_traits": ["breathable"],
+                    "seasons": ["autumn", "winter"],
+                }
+            )
+        )
+
+    app, client, _ = await _make_app_and_client(db_url, tmp_path, handler)
+    try:
+        async with client:
+            await register_user(client, "grefine@example.com")
+            csrf = {"X-CSRF-Token": client.cookies["csrf_token"]}
+            img = Image.new("RGB", (200, 200), (255, 255, 255))
+            img.paste((30, 45, 70), (50, 40, 150, 160))
+            buf = io.BytesIO()
+            img.save(buf, format="JPEG")
+
+            scan_resp = await client.post(
+                "/api/v1/scans",
+                files={"file": ("item.jpg", buf.getvalue(), "image/jpeg")},
+                headers=csrf,
+            )
+            assert scan_resp.status_code == 201, scan_resp.text
+            scan_id = scan_resp.json()["id"]
+            commit_resp = await client.post(
+                f"/api/v1/scans/{scan_id}/commit",
+                json={
+                    "name": "Saved Tee",
+                    "slot": "base_top",
+                    "category": "t_shirt",
+                    "colors": [{"hex": "#1e2d46", "ratio": 1.0}],
+                    "pattern": "solid",
+                    "formality": 2,
+                    "warmth_weight": 1,
+                    "weather_traits": [],
+                },
+                headers=csrf,
+            )
+            assert commit_resp.status_code == 201, commit_resp.text
+            gid = commit_resp.json()["id"]
+
+            refine_resp = await client.post(f"/api/v1/garments/{gid}/refine-ai", headers=csrf)
+            assert refine_resp.status_code == 200, refine_resp.text
+            body = refine_resp.json()
+            assert body["ai_status"] == "enhanced"
+            assert body["attributes"]["slot"] == "mid_layer"
+            assert body["attributes"]["category"] == "crewneck_sweater"
+            assert body["attributes"]["pattern"] == "striped"
+            assert body["attributes"]["formality"] == 3
+            assert body["attributes"]["warmth_weight"] == 4
+            assert body["attributes"]["weather_traits"] == ["breathable"]
+            assert body["attributes"]["seasons"] == ["autumn", "winter"]
+
+            # Stored garment must remain unchanged until user explicitly PATCHes
+            stored = await client.get(f"/api/v1/garments/{gid}")
+            assert stored.status_code == 200
+            assert stored.json()["slot"] == "base_top"
+            assert stored.json()["category"] == "t_shirt"
+            assert stored.json()["pattern"] == "solid"
+            assert stored.json()["formality"] == 2
+            assert stored.json()["warmth_weight"] == 1
+    finally:
+        await app.state.engine.dispose()
+
+
 @pytest.mark.skipif(not os.getenv("API_KEY"), reason="API_KEY not set")
 @pytest.mark.anyio
 async def test_live_gemini_smoke(db_url: str, tmp_path: Path) -> None:

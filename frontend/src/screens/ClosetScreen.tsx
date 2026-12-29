@@ -17,6 +17,7 @@ import {
   SwatchPill,
   VerdictBadge,
 } from "../components/Primitives";
+import { GarmentEditSheet } from "./GarmentEditSheet";
 
 type SubTab = "closet" | "lookbook" | "wishlist";
 
@@ -51,7 +52,7 @@ export function ClosetScreen({
   const [slotFilter, setSlotFilter] = useState<string>("all");
   const [cleanOnly, setCleanOnly] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
-  const [confirmArchiveId, setConfirmArchiveId] = useState<string | null>(null);
+  const [editingGarment, setEditingGarment] = useState<Garment | null>(null);
   const [confirmOutfitDeleteId, setConfirmOutfitDeleteId] = useState<string | null>(null);
   const [confirmWishlistDeleteId, setConfirmWishlistDeleteId] = useState<string | null>(null);
   const [expandedOutfitId, setExpandedOutfitId] = useState<string | null>(null);
@@ -81,20 +82,6 @@ export function ClosetScreen({
       onGarmentUpdated(updated);
     } catch (err) {
       setError(err instanceof ApiError ? err.detail : "Failed to update garment status.");
-    } finally {
-      setBusyId(null);
-    }
-  }
-
-  async function handleArchive(id: string) {
-    setError(null);
-    setBusyId(id);
-    try {
-      await apiFetch<void>(`/api/v1/garments/${id}`, { method: "DELETE" });
-      setConfirmArchiveId(null);
-      onGarmentArchived(id);
-    } catch (err) {
-      setError(err instanceof ApiError ? err.detail : "Failed to archive garment.");
     } finally {
       setBusyId(null);
     }
@@ -285,7 +272,6 @@ export function ClosetScreen({
               {filteredGarments.map((g) => {
                 const primaryColor = g.colors_json[0];
                 const isBusy = busyId === g.id;
-                const confirmingArchive = confirmArchiveId === g.id;
                 return (
                   <article
                     key={g.id}
@@ -343,25 +329,14 @@ export function ClosetScreen({
                             <span>Style with...</span>
                           </button>
 
-                          {confirmingArchive ? (
-                            <button
-                              type="button"
-                              disabled={isBusy}
-                              onClick={() => handleArchive(g.id)}
-                              className="flex min-h-[36px] items-center justify-center rounded-lg bg-light-error-container px-2.5 text-xs font-medium text-light-on-error-container disabled:opacity-50 dark:bg-dark-error-container dark:text-dark-on-error-container"
-                            >
-                              Archive
-                            </button>
-                          ) : (
-                            <button
-                              type="button"
-                              aria-label={`Archive ${g.name}`}
-                              onClick={() => setConfirmArchiveId(g.id)}
-                              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-light-outline text-light-on-surface-variant transition-colors hover:bg-light-error-container hover:text-light-on-error-container dark:border-dark-outline dark:text-dark-on-surface-variant dark:hover:bg-dark-error-container dark:hover:text-dark-on-error-container"
-                            >
-                              <Icon name="delete" className="h-4 w-4" />
-                            </button>
-                          )}
+                          <button
+                            type="button"
+                            aria-label={`Edit ${g.name}`}
+                            onClick={() => setEditingGarment(g)}
+                            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-light-outline text-light-on-surface-variant transition-colors hover:bg-light-cutout-well hover:text-light-on-surface dark:border-dark-outline dark:text-dark-on-surface-variant dark:hover:bg-dark-cutout-well dark:hover:text-dark-on-surface"
+                          >
+                            <Icon name="edit" className="h-4 w-4" />
+                          </button>
                         </div>
                       </div>
                     </div>
@@ -610,6 +585,21 @@ export function ClosetScreen({
             })
           )}
         </div>
+      )}
+
+      {editingGarment && (
+        <GarmentEditSheet
+          garment={editingGarment}
+          onClose={() => setEditingGarment(null)}
+          onSaved={(updated) => {
+            onGarmentUpdated(updated);
+            setEditingGarment(null);
+          }}
+          onDeleted={(id) => {
+            onGarmentArchived(id);
+            setEditingGarment(null);
+          }}
+        />
       )}
     </section>
   );

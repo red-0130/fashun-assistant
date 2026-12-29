@@ -167,6 +167,14 @@ export function App() {
   const handleGarmentUpdated = useCallback((g: Garment) => {
     setGarments((prev) => prev.map((item) => (item.id === g.id ? g : item)));
     setAnchors((prev) => prev.map((item) => (item.id === g.id ? g : item)));
+    setOutfits((prev) =>
+      prev.map((o) => ({
+        ...o,
+        items: o.items.map((it) =>
+          it.garment_id === g.id ? { ...it, garment: g } : it,
+        ),
+      })),
+    );
   }, []);
 
   const handleGarmentArchived = useCallback((id: string) => {

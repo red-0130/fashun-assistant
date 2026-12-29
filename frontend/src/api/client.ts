@@ -271,6 +271,11 @@ export interface Garment {
   updated_at: string;
 }
 
+export interface GarmentRefineResponse {
+  ai_status: string;
+  attributes: Record<string, unknown>;
+}
+
 export interface CropBox {
   x: number;
   y: number;

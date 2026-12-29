@@ -199,6 +199,66 @@ async def test_scan_crop_refine_commit_and_closet_flow(
     assert updated["colors_json"][0]["hex"] == "#ff0000"
     assert updated["primary_is_neutral"] is False
 
+    # Stubbed garment refine-ai returns ai_status="disabled" and current attributes without mutating DB
+    g_refine = await client.post(f"/api/v1/garments/{gid}/refine-ai", headers=csrf)
+    assert g_refine.status_code == 200, g_refine.text
+    g_refine_body = g_refine.json()
+    assert g_refine_body["ai_status"] == "disabled"
+    assert g_refine_body["attributes"]["slot"] == "outerwear"
+    assert g_refine_body["attributes"]["category"] == "blazer"
+    assert g_refine_body["attributes"]["pattern"] == "plaid_check"
+
+    # PATCH clears nullable fields (brand, purchase_price_cents) when sent as null
+    clear_resp = await client.patch(
+        f"/api/v1/garments/{gid}",
+        json={"brand": None, "purchase_price_cents": None},
+        headers=csrf,
+    )
+    assert clear_resp.status_code == 200, clear_resp.text
+    cleared = clear_resp.json()
+    assert cleared["brand"] is None
+    assert cleared["purchase_price_cents"] is None
+
+
+async def test_garment_refine_ai_isolation_and_missing_blob(app_instance: FastAPI) -> None:
+    transport = httpx.ASGITransport(app=app_instance)
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client_a:
+        await register_user(client_a, "garment-owner@example.com")
+        csrf_a = _csrf(client_a)
+        scan_resp = await client_a.post(
+            "/api/v1/scans",
+            files={"file": ("item.jpg", _make_garment_jpeg(), "image/jpeg")},
+            headers=csrf_a,
+        )
+        assert scan_resp.status_code == 201
+        scan_id = scan_resp.json()["id"]
+        commit_resp = await client_a.post(
+            f"/api/v1/scans/{scan_id}/commit",
+            json={
+                "name": "Owner Tee",
+                "slot": "base_top",
+                "category": "t_shirt",
+                "colors": [{"hex": "#112233", "ratio": 1.0}],
+                "formality": 2,
+                "warmth_weight": 2,
+            },
+            headers=csrf_a,
+        )
+        assert commit_resp.status_code == 201
+        garment = commit_resp.json()
+        gid = garment["id"]
+
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client_b:
+            await register_user(client_b, "garment-other@example.com")
+            assert (
+                await client_b.post(f"/api/v1/garments/{gid}/refine-ai", headers=_csrf(client_b))
+            ).status_code == 404
+
+        await app_instance.state.storage.delete(garment["cutout_image_key"])
+        assert (
+            await client_a.post(f"/api/v1/garments/{gid}/refine-ai", headers=csrf_a)
+        ).status_code == 404
+
 
 async def test_scan_and_blob_cross_tenant_isolation(app_instance: FastAPI) -> None:
     transport = httpx.ASGITransport(app=app_instance)

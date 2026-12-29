@@ -6,7 +6,9 @@ import {
   formatSlotLabel,
   VerdictBadge,
 } from "./components/Primitives";
-import type { LLMStatus } from "./api/client";
+import type { Garment, LLMStatus } from "./api/client";
+import { ClosetScreen } from "./screens/ClosetScreen";
+import { buildGarmentPatchPayload, GarmentEditSheet } from "./screens/GarmentEditSheet";
 import { diffRefinedAttributes, getRefineButtonState } from "./screens/ScannerSheet";
 import { clampCropBox } from "./utils/image";
 import { isIosBrowser, isStandaloneDisplay } from "./utils/pwa";
@@ -206,5 +208,134 @@ describe("Refine with AI helpers", () => {
         weather_traits: ["windproof"],
       }),
     ).toEqual(["Category", "Warmth", "Weather traits"]);
+  });
+});
+
+describe("Garment edit and delete-move", () => {
+  const sampleGarment: Garment = {
+    id: "g-1",
+    user_id: "u-1",
+    name: "Navy Knit",
+    brand: "Northloom",
+    slot: "mid_layer",
+    category: "crewneck_sweater",
+    colors_json: [
+      { hex: "#1f2e46", ratio: 0.75, family: "navy", is_neutral: true },
+      { hex: "#ffffff", ratio: 0.25, family: "white", is_neutral: true },
+    ],
+    primary_l: 0.3,
+    primary_c: 0.05,
+    primary_h: 255,
+    primary_is_neutral: true,
+    pattern: "solid",
+    formality: 3,
+    warmth_weight: 4,
+    weather_traits_json: ["breathable"],
+    seasons_json: ["autumn", "winter"],
+    purchase_price_cents: 12000,
+    is_available: true,
+    status: "active",
+    original_image_key: "u-1/g-1/orig.webp",
+    cutout_image_key: "u-1/g-1/cutout.webp",
+    thumb_image_key: "u-1/g-1/thumb.webp",
+    source_url: null,
+    scan_confidence: 0.91,
+    created_at: "2026-12-01T00:00:00Z",
+    updated_at: "2026-12-01T00:00:00Z",
+  };
+
+  test("buildGarmentPatchPayload validates, trims, clears blanks, and normalizes colors", () => {
+    const empty = buildGarmentPatchPayload({
+      name: "   ",
+      brand: "",
+      slot: "base_top",
+      category: "t_shirt",
+      colors: [{ hex: "#000000", ratio: 1 }],
+      pattern: "solid",
+      formality: 2,
+      warmthWeight: 2,
+      weatherTraits: [],
+      seasons: [],
+      priceInput: "",
+    });
+    expect(empty.error).toBe("Name is required.");
+
+    const negPrice = buildGarmentPatchPayload({
+      name: "Tee",
+      brand: "",
+      slot: "base_top",
+      category: "t_shirt",
+      colors: [{ hex: "#000000", ratio: 1 }],
+      pattern: "solid",
+      formality: 2,
+      warmthWeight: 2,
+      weatherTraits: [],
+      seasons: [],
+      priceInput: "-5",
+    });
+    expect(negPrice.error).toBe("Price must be a non-negative number.");
+
+    const ok = buildGarmentPatchPayload({
+      name: "  Heavyweight Tee  ",
+      brand: "   ",
+      slot: "base_top",
+      category: "blazer", // invalid for base_top -> falls back to first valid category
+      colors: [
+        { hex: "#112233", ratio: 3 },
+        { hex: "#445566", ratio: 1 },
+      ],
+      pattern: "striped",
+      formality: 2,
+      warmthWeight: 3,
+      weatherTraits: ["breathable"],
+      seasons: ["spring", "summer"],
+      priceInput: "  ",
+    });
+    expect(ok.error).toBeNull();
+    expect(ok.payload.name).toBe("Heavyweight Tee");
+    expect(ok.payload.brand).toBeNull();
+    expect(ok.payload.purchase_price_cents).toBeNull();
+    expect(ok.payload.category).toBe("t_shirt");
+    expect(ok.payload.colors).toEqual([
+      { hex: "#112233", ratio: 0.75 },
+      { hex: "#445566", ratio: 0.25 },
+    ]);
+  });
+
+  test("ClosetScreen renders Edit button and hides Archive/delete on browse cards", () => {
+    const html = renderToStaticMarkup(
+      <ClosetScreen
+        garments={[sampleGarment]}
+        outfits={[]}
+        wishlist={[]}
+        onGarmentUpdated={() => {}}
+        onGarmentArchived={() => {}}
+        onOutfitDeleted={() => {}}
+        onWishlistDeleted={() => {}}
+        onStyleWith={() => {}}
+        onOpenScan={() => {}}
+      />,
+    );
+    expect(html).toContain('aria-label="Edit Navy Knit"');
+    expect(html).not.toContain('aria-label="Archive Navy Knit"');
+    expect(html).not.toContain("Delete from Closet");
+  });
+
+  test("GarmentEditSheet renders editable fields, Save Changes, and Delete from Closet", () => {
+    const html = renderToStaticMarkup(
+      <GarmentEditSheet
+        garment={sampleGarment}
+        onClose={() => {}}
+        onSaved={() => {}}
+        onDeleted={() => {}}
+      />,
+    );
+    expect(html).toContain('aria-label="Edit Navy Knit"');
+    expect(html).toContain("Save Changes");
+    expect(html).toContain("Delete from Closet");
+    expect(html).toContain("Seasons");
+    expect(html).toContain("Weather Traits");
+    expect(html).toContain("Navy Knit");
+    expect(html).toContain("Northloom");
   });
 });
