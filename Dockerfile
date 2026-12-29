@@ -20,12 +20,13 @@ COPY Caddyfile /app/Caddyfile
 COPY docker/start.sh /app/start.sh
 
 RUN useradd -m -u 10001 app \
-    && mkdir -p /data \
+    && mkdir -p /data /data/blobs /data/models \
     && chown -R 10001:10001 /data \
-    && chmod 775 /data \
+    && chmod 775 /data /data/blobs /data/models \
     && chmod +x /app/start.sh
 
-USER 10001
+# Start as root so /app/start.sh can ensure mounted /data volumes are writable
+# by UID/GID 10001 before dropping privileges to user `app`.
 ENV PATH="/app/backend/.venv/bin:${PATH}" \
     DATABASE_URL="sqlite+aiosqlite:////data/fashun.db" \
     STORAGE_DIR="/data/blobs" \
