@@ -525,6 +525,87 @@ async def test_privacy_cutout_only_and_byok_and_scoped_tasks(db_url: str, tmp_pa
         await app.state.engine.dispose()
 
 
+@pytest.mark.anyio
+async def test_llm_status_vision_configured_flags(db_url: str, tmp_path: Path) -> None:
+    # 1) No server key and no BYOK -> vision_configured=False
+    cfg_none = _make_settings(db_url, tmp_path, api_key="")
+    app_none = create_app(settings=cfg_none)
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app_none),
+            base_url="http://testserver",
+        ) as client:
+            await register_user(client, "no-ai@example.com")
+            resp = await client.get("/api/v1/settings/llm-status")
+            assert resp.status_code == 200, resp.text
+            body = resp.json()
+            assert body["provider_active"] is False
+            assert body["ai_features_enabled"] is True
+            assert body["vision_configured"] is False
+    finally:
+        await app_none.state.engine.dispose()
+
+    # 2) Server key present: reflects ai_features_enabled and BYOK vision_enabled
+    cfg_srv = _make_settings(db_url, tmp_path, api_key="server-test-key")
+    app_srv = create_app(settings=cfg_srv)
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app_srv),
+            base_url="http://testserver",
+        ) as client:
+            await register_user(client, "srv-ai@example.com")
+            csrf = {"X-CSRF-Token": client.cookies["csrf_token"]}
+
+            resp = await client.get("/api/v1/settings/llm-status")
+            assert resp.status_code == 200, resp.text
+            assert resp.json()["vision_configured"] is True
+            assert resp.json()["ai_features_enabled"] is True
+
+            # Disabling AI features hides vision refinement
+            patch_off = await client.patch(
+                "/api/v1/auth/me", json={"ai_features_enabled": False}, headers=csrf
+            )
+            assert patch_off.status_code == 200, patch_off.text
+            resp_off = await client.get("/api/v1/settings/llm-status")
+            assert resp_off.json()["ai_features_enabled"] is False
+            assert resp_off.json()["vision_configured"] is False
+
+            # Re-enable AI features, then enable BYOK with vision_enabled=False
+            await client.patch("/api/v1/auth/me", json={"ai_features_enabled": True}, headers=csrf)
+            put_byok_no_vis = await client.put(
+                "/api/v1/settings/byok",
+                json={
+                    "is_enabled": True,
+                    "base_url": "https://byok.example/v1",
+                    "api_key": "sk-byok-test",
+                    "model_name": "text-only",
+                    "vision_enabled": False,
+                },
+                headers=csrf,
+            )
+            assert put_byok_no_vis.status_code == 200, put_byok_no_vis.text
+            resp_no_vis = await client.get("/api/v1/settings/llm-status")
+            assert resp_no_vis.json()["byok_configured"] is True
+            assert resp_no_vis.json()["vision_configured"] is False
+
+            # Enable BYOK vision_enabled=True -> vision_configured=True
+            put_byok_vis = await client.put(
+                "/api/v1/settings/byok",
+                json={
+                    "is_enabled": True,
+                    "base_url": "https://byok.example/v1",
+                    "model_name": "vision-model",
+                    "vision_enabled": True,
+                },
+                headers=csrf,
+            )
+            assert put_byok_vis.status_code == 200, put_byok_vis.text
+            resp_vis = await client.get("/api/v1/settings/llm-status")
+            assert resp_vis.json()["vision_configured"] is True
+    finally:
+        await app_srv.state.engine.dispose()
+
+
 @pytest.mark.skipif(not os.getenv("API_KEY"), reason="API_KEY not set")
 @pytest.mark.anyio
 async def test_live_gemini_smoke(db_url: str, tmp_path: Path) -> None:

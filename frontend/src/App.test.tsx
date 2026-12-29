@@ -6,6 +6,8 @@ import {
   formatSlotLabel,
   VerdictBadge,
 } from "./components/Primitives";
+import type { LLMStatus } from "./api/client";
+import { diffRefinedAttributes, getRefineButtonState } from "./screens/ScannerSheet";
 import { clampCropBox } from "./utils/image";
 import { isIosBrowser, isStandaloneDisplay } from "./utils/pwa";
 
@@ -100,5 +102,109 @@ describe("Primitives formatters and VerdictBadge", () => {
     const skip = renderToStaticMarkup(<VerdictBadge verdict="SKIP" />);
     expect(skip).toContain("Skip");
     expect(skip).toContain("error-container");
+  });
+});
+
+describe("Refine with AI helpers", () => {
+  const baseStatus: LLMStatus = {
+    mode: "free_tier",
+    provider_active: true,
+    rpm_remaining: 5,
+    rpd_user_remaining: 10,
+    rpd_global_remaining: 100,
+    pt_resets_at: "2026-12-30T08:00:00+00:00",
+    circuit_open: false,
+    byok_configured: false,
+    ai_features_enabled: true,
+    vision_configured: true,
+  };
+
+  test("hides button when status unknown or vision unconfigured", () => {
+    expect(getRefineButtonState(null, true)).toEqual({
+      visible: false,
+      disabled: true,
+      reason: null,
+    });
+    expect(
+      getRefineButtonState({ ...baseStatus, vision_configured: false }, true),
+    ).toEqual({
+      visible: false,
+      disabled: true,
+      reason: null,
+    });
+  });
+
+  test("disables button with reason when offline, circuit open, or quota exhausted", () => {
+    expect(getRefineButtonState(baseStatus, false)).toEqual({
+      visible: true,
+      disabled: true,
+      reason: "Offline",
+    });
+    expect(getRefineButtonState({ ...baseStatus, circuit_open: true }, true)).toEqual({
+      visible: true,
+      disabled: true,
+      reason: "AI paused (rate limit)",
+    });
+    expect(getRefineButtonState({ ...baseStatus, rpd_user_remaining: 0 }, true)).toEqual({
+      visible: true,
+      disabled: true,
+      reason: "Daily AI limit reached",
+    });
+    expect(getRefineButtonState({ ...baseStatus, rpm_remaining: 0 }, true)).toEqual({
+      visible: true,
+      disabled: true,
+      reason: "AI busy — try shortly",
+    });
+  });
+
+  test("enables button when healthy or when BYOK bypasses server quota", () => {
+    expect(getRefineButtonState(baseStatus, true)).toEqual({
+      visible: true,
+      disabled: false,
+      reason: null,
+    });
+    expect(
+      getRefineButtonState(
+        {
+          ...baseStatus,
+          byok_configured: true,
+          circuit_open: true,
+          rpd_user_remaining: 0,
+        },
+        true,
+      ),
+    ).toEqual({
+      visible: true,
+      disabled: false,
+      reason: null,
+    });
+  });
+
+  test("diffs refined attributes accurately and order-insensitively", () => {
+    const before = {
+      slot: "base_top",
+      category: "t_shirt",
+      pattern: "solid",
+      formality: 2,
+      warmth_weight: 2,
+      weather_traits: ["breathable", "uv_protective"],
+      seasons: ["spring", "summer"],
+    };
+    expect(
+      diffRefinedAttributes(before, {
+        ...before,
+        weather_traits: ["uv_protective", "breathable"],
+        seasons: ["summer", "spring"],
+      }),
+    ).toEqual([]);
+
+    expect(
+      diffRefinedAttributes(before, {
+        ...before,
+        category: "crewneck_sweater",
+        warmth_weight: 4,
+        weather_traits: ["windproof"],
+      }),
+    ).toEqual(["Category", "Warmth", "Weather traits"]);
   });
 });

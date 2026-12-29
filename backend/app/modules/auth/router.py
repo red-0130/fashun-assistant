@@ -95,6 +95,8 @@ class LLMStatusOut(BaseModel):
     pt_resets_at: str
     circuit_open: bool
     byok_configured: bool
+    ai_features_enabled: bool = True
+    vision_configured: bool = False
 
 
 def _set_auth_cookies(response: Response, token: str, settings: Settings) -> None:

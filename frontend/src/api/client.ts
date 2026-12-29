@@ -226,6 +226,8 @@ export interface LLMStatus {
   pt_resets_at: string;
   circuit_open: boolean;
   byok_configured: boolean;
+  ai_features_enabled: boolean;
+  vision_configured: boolean;
 }
 
 /* ---------- Closet & Scanner Types ---------- */

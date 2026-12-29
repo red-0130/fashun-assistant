@@ -220,7 +220,12 @@ class ThrottleGate:
 
         cfg = await session.get(UserLLMConfig, user.id)
         byok_configured = bool(cfg is not None and cfg.is_enabled)
-        provider_active = byok_configured or bool(self.settings.api_key.strip())
+        server_key_configured = bool(self.settings.api_key.strip())
+        provider_active = byok_configured or server_key_configured
+        ai_features_enabled = bool(user.ai_features_enabled)
+        vision_configured = ai_features_enabled and (
+            bool(cfg.vision_enabled) if byok_configured else server_key_configured
+        )
 
         circuit = await session.get(LLMCircuitState, scope_key)
         cooldown_until = _ensure_utc(circuit.cooldown_until) if circuit is not None else None
@@ -258,4 +263,6 @@ class ThrottleGate:
             "pt_resets_at": next_pt_midnight_utc(now_utc).isoformat(),
             "circuit_open": circuit_open,
             "byok_configured": byok_configured,
+            "ai_features_enabled": ai_features_enabled,
+            "vision_configured": vision_configured,
         }
