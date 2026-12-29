@@ -3,11 +3,17 @@ import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 
-from fastapi import APIRouter, FastAPI
+from fastapi import APIRouter, FastAPI, Request
+from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.config import Settings
 from app.core.events import DomainEventBus
+from app.core.garment import (
+    GarmentConflictError,
+    GarmentNotFoundError,
+    GarmentValidationError,
+)
 from app.core.storage import StorageBackend, build_storage
 from app.db.session import build_engine
 from app.llm.client import LLMService
@@ -15,7 +21,8 @@ from app.modules.auth.router import router as auth_router
 from app.modules.buy_or_not.router import router as buy_or_not_router
 from app.modules.closet.router import router as closet_router
 from app.modules.outfits.router import router as outfits_router
-from app.modules.scanner.router import purge_expired_staged_scans, router as scanner_router
+from app.modules.scanner.router import router as scanner_router
+from app.modules.scanner.service import purge_expired_staged_scans
 from app.plugins.registry import build_default_registry
 
 logger = logging.getLogger(__name__)
@@ -52,6 +59,25 @@ def create_app(
             await engine.dispose()
 
     app = FastAPI(title="Fashun Assistant API", version="0.1.0", lifespan=lifespan)
+
+    @app.exception_handler(GarmentValidationError)
+    async def _handle_garment_validation(
+        _request: Request, exc: GarmentValidationError
+    ) -> JSONResponse:
+        return JSONResponse(status_code=422, content={"detail": str(exc)})
+
+    @app.exception_handler(GarmentNotFoundError)
+    async def _handle_garment_not_found(
+        _request: Request, exc: GarmentNotFoundError
+    ) -> JSONResponse:
+        return JSONResponse(status_code=404, content={"detail": str(exc)})
+
+    @app.exception_handler(GarmentConflictError)
+    async def _handle_garment_conflict(
+        _request: Request, exc: GarmentConflictError
+    ) -> JSONResponse:
+        return JSONResponse(status_code=409, content={"detail": str(exc)})
+
     app.state.settings = cfg
     app.state.engine = engine
     app.state.session_maker = session_maker

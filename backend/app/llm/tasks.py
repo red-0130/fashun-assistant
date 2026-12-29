@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import User
 from app.llm.client import LLMService
-from app.vision.fashion_clip import (
+from app.core.garment import (
     CATEGORY_TO_SLOT,
     PATTERNS,
     SEASONS,

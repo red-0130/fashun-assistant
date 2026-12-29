@@ -12,14 +12,13 @@ from app.db.session import get_owned, get_session
 from app.llm.client import LLMService
 from app.llm.tasks import generate_outfit_stylist_note, parse_conditions_prompt
 from app.modules.auth.deps import get_current_user, get_llm_service
-from app.modules.closet.router import GarmentOut
+from app.core.garment import BodySlot, GarmentOut
 from app.modules.outfits.solver import (
     LAYER_ORDER,
     EmptySlotGap,
     OutfitSolver,
     SolverValidationError,
 )
-from app.vision.fashion_clip import BodySlot
 
 router = APIRouter(tags=["outfits"])
 

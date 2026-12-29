@@ -2,57 +2,38 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Body, Depends, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.garment import (
+    GarmentAttributesPatch,
+    GarmentOut,
+    default_candidate_name,
+    delete_blobs_best_effort,
+    merge_scan_attributes,
+    normalize_colors,
+    validate_slot_category,
+)
 from app.core.storage import StorageBackend
-from app.db.models import Garment, StagedScan, User, WishlistItem
+from app.db.models import StagedScan, User, WishlistItem
 from app.db.session import get_owned, get_session
 from app.llm.client import LLMService
 from app.llm.tasks import generate_buy_not_stylist_note
 from app.modules.auth.deps import get_current_user, get_llm_service, get_storage
 from app.modules.buy_or_not.engine import (
     build_candidate_from_scan,
-    default_candidate_name,
     evaluate_buy_or_not,
-    merge_scan_attributes,
 )
-from app.modules.closet.router import (
-    ColorSwatchIn,
-    GarmentOut,
-    normalize_colors,
-    validate_slot_category,
-)
-from app.modules.scanner.router import _get_active_scan
-from app.vision.fashion_clip import (
-    BodySlot,
-    PatternLiteral,
-    SeasonLiteral,
-    WeatherTraitLiteral,
-    default_seasons_for_warmth,
-)
+from app.modules.closet import service as closet_service
+from app.modules.scanner import service as scanner_service
 
 router = APIRouter(tags=["buy_or_not"])
 
 
-class AttributeOverridesIn(BaseModel):
-    name: str | None = Field(default=None, min_length=1, max_length=160)
-    brand: str | None = Field(default=None, max_length=120)
-    slot: BodySlot | None = None
-    category: str | None = None
-    colors: list[ColorSwatchIn] | None = Field(default=None, min_length=1, max_length=3)
-    pattern: PatternLiteral | None = None
-    formality: int | None = Field(default=None, ge=1, le=5)
-    warmth_weight: int | None = Field(default=None, ge=1, le=5)
-    weather_traits: list[WeatherTraitLiteral] | None = None
-    seasons: list[SeasonLiteral] | None = None
-    purchase_price_cents: int | None = Field(default=None, ge=0)
-
-
 class BuyOrNotEvaluateIn(BaseModel):
-    attribute_overrides: AttributeOverridesIn | None = None
+    attribute_overrides: GarmentAttributesPatch | None = None
     include_ai_note: bool = True
 
 
@@ -79,7 +60,7 @@ class WishlistCreateIn(BaseModel):
     currency: str = Field(default="USD", min_length=3, max_length=3)
     source_url: str | None = Field(default=None, max_length=1024)
     notes: str | None = None
-    attribute_overrides: AttributeOverridesIn | None = None
+    attribute_overrides: GarmentAttributesPatch | None = None
 
 
 class WishlistItemOut(BaseModel):
@@ -102,21 +83,7 @@ class WishlistItemOut(BaseModel):
     model_config = {"from_attributes": True}
 
 
-class PromoteScanIn(BaseModel):
-    name: str | None = Field(default=None, min_length=1, max_length=160)
-    brand: str | None = Field(default=None, max_length=120)
-    slot: BodySlot | None = None
-    category: str | None = None
-    colors: list[ColorSwatchIn] | None = Field(default=None, min_length=1, max_length=3)
-    pattern: PatternLiteral | None = None
-    formality: int | None = Field(default=None, ge=1, le=5)
-    warmth_weight: int | None = Field(default=None, ge=1, le=5)
-    weather_traits: list[WeatherTraitLiteral] | None = None
-    seasons: list[SeasonLiteral] | None = None
-    purchase_price_cents: int | None = Field(default=None, ge=0)
-
-
-def _overrides_to_dict(overrides: AttributeOverridesIn | None) -> dict[str, Any] | None:
+def _overrides_to_dict(overrides: GarmentAttributesPatch | None) -> dict[str, Any] | None:
     if overrides is None:
         return None
     data = overrides.model_dump(exclude_unset=True)
@@ -134,16 +101,6 @@ def _user_context(user: User) -> dict[str, Any]:
     }
 
 
-async def _load_active_closet(session: AsyncSession, user_id: uuid.UUID) -> list[Garment]:
-    return list(
-        (
-            await session.scalars(
-                select(Garment).where(Garment.user_id == user_id, Garment.status == "active")
-            )
-        ).all()
-    )
-
-
 async def _run_evaluation(
     request: Request,
     session: AsyncSession,
@@ -154,7 +111,7 @@ async def _run_evaluation(
     merged = merge_scan_attributes(scan.extracted_attributes_json, overrides_dict)
     validate_slot_category(merged["slot"], merged["category"])
     candidate, merged_attrs = build_candidate_from_scan(scan, overrides_dict)
-    closet = await _load_active_closet(session, user.id)
+    closet = await closet_service.list_garments(session, user.id, status="active")
     verdict = await evaluate_buy_or_not(
         candidate,
         closet,
@@ -173,7 +130,7 @@ async def evaluate_scan(
     session: AsyncSession = Depends(get_session),
     llm: LLMService = Depends(get_llm_service),
 ) -> BuyOrNotVerdictOut:
-    scan = await _get_active_scan(session, scan_id, current_user.id)
+    scan = await scanner_service.get_active_scan(session, scan_id, current_user.id)
     overrides_dict = _overrides_to_dict(payload.attribute_overrides if payload else None)
     verdict, merged_attrs = await _run_evaluation(
         request, session, current_user, scan, overrides_dict
@@ -187,10 +144,12 @@ async def evaluate_scan(
         verdict["stylist_note"] = stylist_note
         verdict["ai_status"] = ai_status
 
-    if overrides_dict:
-        scan.extracted_attributes_json = merged_attrs
-    scan.buy_not_verdict_json = verdict
-    await session.commit()
+    await scanner_service.save_scan_evaluation(
+        session,
+        scan,
+        verdict=verdict,
+        merged_attrs=merged_attrs if overrides_dict else None,
+    )
     return BuyOrNotVerdictOut.model_validate(verdict)
 
 
@@ -207,16 +166,19 @@ async def save_to_wishlist(
     session: AsyncSession = Depends(get_session),
     storage: StorageBackend = Depends(get_storage),
 ) -> WishlistItemOut:
-    scan = await _get_active_scan(session, scan_id, current_user.id)
+    scan = await scanner_service.get_active_scan(session, scan_id, current_user.id)
     overrides_dict = _overrides_to_dict(payload.attribute_overrides if payload else None)
 
     if scan.buy_not_verdict_json is None or overrides_dict:
         verdict, merged_attrs = await _run_evaluation(
             request, session, current_user, scan, overrides_dict
         )
-        scan.buy_not_verdict_json = verdict
-        if overrides_dict:
-            scan.extracted_attributes_json = merged_attrs
+        await scanner_service.save_scan_evaluation(
+            session,
+            scan,
+            verdict=verdict,
+            merged_attrs=merged_attrs if overrides_dict else None,
+        )
     else:
         verdict = dict(scan.buy_not_verdict_json)
         merged_attrs = merge_scan_attributes(scan.extracted_attributes_json)
@@ -224,14 +186,7 @@ async def save_to_wishlist(
     wishlist_id = uuid.uuid4()
     dst_cutout = f"{current_user.id}/wishlist/{wishlist_id}/cutout.webp"
     dst_thumb = f"{current_user.id}/wishlist/{wishlist_id}/thumb.webp"
-    try:
-        cutout_bytes = await storage.get(scan.cutout_image_key)
-        thumb_bytes = await storage.get(scan.thumb_image_key)
-    except (FileNotFoundError, ValueError) as exc:
-        raise HTTPException(status_code=404, detail="Scan images not found") from exc
-
-    await storage.put(dst_cutout, cutout_bytes, content_type="image/webp")
-    await storage.put(dst_thumb, thumb_bytes, content_type="image/webp")
+    await scanner_service.copy_scan_blobs(storage, scan, dst_cutout, dst_thumb)
 
     colors = merged_attrs["colors"]
     item_name = (
@@ -239,9 +194,13 @@ async def save_to_wishlist(
         if payload and payload.name
         else str(merged_attrs.get("name") or default_candidate_name(merged_attrs["category"], colors))
     )
-    price_cents = payload.price_cents if payload and payload.price_cents is not None else merged_attrs.get("purchase_price_cents")
-    currency = (payload.currency.upper() if payload and payload.currency else "USD")
-    source_url = (payload.source_url.strip() if payload and payload.source_url else scan.source_url)
+    price_cents = (
+        payload.price_cents
+        if payload and payload.price_cents is not None
+        else merged_attrs.get("purchase_price_cents")
+    )
+    currency = payload.currency.upper() if payload and payload.currency else "USD"
+    source_url = payload.source_url.strip() if payload and payload.source_url else scan.source_url
     notes = payload.notes if payload else None
 
     attributes_snapshot = {
@@ -278,71 +237,17 @@ async def save_to_wishlist(
 async def promote_to_closet(
     scan_id: uuid.UUID,
     request: Request,
-    payload: PromoteScanIn | None = Body(default=None),
+    payload: GarmentAttributesPatch | None = Body(default=None),
     current_user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_session),
 ) -> GarmentOut:
-    scan = await _get_active_scan(session, scan_id, current_user.id)
-    overrides: dict[str, Any] = {}
-    if payload is not None:
-        overrides = payload.model_dump(exclude_unset=True)
-        if "colors" in overrides and payload.colors is not None:
-            overrides["colors"] = normalize_colors(payload.colors)
-
-    merged = merge_scan_attributes(scan.extracted_attributes_json, overrides or None)
-    validate_slot_category(merged["slot"], merged["category"])
-    colors = merged["colors"]
-    primary = colors[0]
-    name = str(
-        overrides.get("name").strip()
-        if isinstance(overrides.get("name"), str) and overrides["name"].strip()
-        else merged.get("name") or default_candidate_name(merged["category"], colors)
+    garment = await scanner_service.promote_staged_scan(
+        session,
+        scan_id,
+        current_user.id,
+        overrides=payload,
+        events=getattr(request.app.state, "events", None),
     )
-    raw_brand = overrides["brand"] if "brand" in overrides else merged.get("brand")
-    brand = raw_brand.strip() if isinstance(raw_brand, str) else None
-    seasons = (
-        list(overrides["seasons"])
-        if "seasons" in overrides and overrides["seasons"] is not None
-        else default_seasons_for_warmth(int(merged["warmth_weight"]))
-    )
-
-    garment = Garment(
-        id=uuid.uuid4(),
-        user_id=current_user.id,
-        name=name,
-        brand=brand,
-        slot=merged["slot"],
-        category=merged["category"],
-        colors_json=colors,
-        primary_l=float(primary["l"]),
-        primary_c=float(primary["c"]),
-        primary_h=float(primary["h"]),
-        primary_is_neutral=bool(primary["is_neutral"]),
-        pattern=merged["pattern"],
-        formality=int(merged["formality"]),
-        warmth_weight=int(merged["warmth_weight"]),
-        weather_traits_json=list(merged["weather_traits"]),
-        seasons_json=seasons,
-        purchase_price_cents=(
-            overrides["purchase_price_cents"]
-            if "purchase_price_cents" in overrides
-            else merged.get("purchase_price_cents")
-        ),
-        original_image_key=scan.original_image_key,
-        cutout_image_key=scan.cutout_image_key,
-        thumb_image_key=scan.thumb_image_key,
-        source_url=scan.source_url,
-        scan_confidence=scan.scan_confidence,
-        embedding=scan.embedding,
-    )
-    session.add(garment)
-    await session.delete(scan)
-    await session.commit()
-    await session.refresh(garment)
-
-    events = getattr(request.app.state, "events", None)
-    if events is not None:
-        await events.emit("garment.created", user_id=current_user.id, garment_id=garment.id)
     return GarmentOut.model_validate(garment)
 
 
@@ -374,9 +279,5 @@ async def delete_wishlist_item(
     blob_keys = (item.cutout_image_key, item.thumb_image_key)
     await session.delete(item)
     await session.commit()
-    for key in blob_keys:
-        try:
-            await storage.delete(key)
-        except Exception:
-            pass
+    await delete_blobs_best_effort(storage, blob_keys)
     return Response(status_code=204)

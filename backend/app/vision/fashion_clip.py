@@ -3,133 +3,17 @@ from __future__ import annotations
 import hashlib
 import os
 import threading
-from typing import Any, Literal
+from typing import Any
 
 import numpy as np
 from PIL import Image
 
-BodySlot = Literal[
-    "headwear",
-    "base_top",
-    "mid_layer",
-    "outerwear",
-    "bottom",
-    "one_piece",
-    "footwear",
-    "accessory",
-]
-PatternLiteral = Literal[
-    "solid",
-    "heathered_textured",
-    "striped",
-    "plaid_check",
-    "graphic_logo",
-    "floral_print",
-    "animal_abstract",
-]
-WeatherTraitLiteral = Literal[
-    "water_resistant",
-    "windproof",
-    "breathable",
-    "delicate_suede",
-    "open_toe",
-    "uv_protective",
-]
-SeasonLiteral = Literal["spring", "summer", "autumn", "winter"]
-
-SLOT_CATEGORIES: dict[str, tuple[str, ...]] = {
-    "headwear": ("cap", "beanie", "bucket_hat", "sun_hat", "beret", "visor"),
-    "base_top": (
-        "t_shirt",
-        "tank_top",
-        "polo",
-        "dress_shirt",
-        "blouse",
-        "henley",
-        "long_sleeve_tee",
-        "bodysuit",
-    ),
-    "mid_layer": (
-        "crewneck_sweater",
-        "cardigan",
-        "hoodie",
-        "sweatshirt",
-        "knit_vest",
-        "quarter_zip",
-        "fleece",
-        "overshirt",
-    ),
-    "outerwear": (
-        "blazer",
-        "denim_jacket",
-        "leather_jacket",
-        "bomber",
-        "trench_coat",
-        "rain_shell",
-        "wool_coat",
-        "puffer_parka",
-    ),
-    "bottom": (
-        "jeans",
-        "chinos",
-        "tailored_trousers",
-        "cargo_pants",
-        "sweatpants",
-        "shorts",
-        "mini_skirt",
-        "midi_maxi_skirt",
-    ),
-    "one_piece": (
-        "casual_dress",
-        "cocktail_formal_dress",
-        "sweater_dress",
-        "jumpsuit",
-        "romper",
-    ),
-    "footwear": (
-        "low_top_sneakers",
-        "athletic_runners",
-        "chelsea_boots",
-        "combat_winter_boots",
-        "loafers",
-        "oxford_derby",
-        "heels",
-        "sandals",
-    ),
-    "accessory": (
-        "scarf",
-        "belt",
-        "tote_crossbody_bag",
-        "backpack",
-        "sunglasses",
-        "necktie",
-    ),
-}
-
-CATEGORY_TO_SLOT: dict[str, str] = {
-    cat: slot for slot, cats in SLOT_CATEGORIES.items() for cat in cats
-}
-
-PATTERNS: tuple[str, ...] = (
-    "solid",
-    "heathered_textured",
-    "striped",
-    "plaid_check",
-    "graphic_logo",
-    "floral_print",
-    "animal_abstract",
+from app.core.garment import (
+    CATEGORY_TO_SLOT,
+    PATTERNS,
+    SLOT_CATEGORIES,
+    default_seasons_for_warmth,
 )
-
-WEATHER_TRAITS: tuple[str, ...] = (
-    "water_resistant",
-    "windproof",
-    "breathable",
-    "delicate_suede",
-    "open_toe",
-    "uv_protective",
-)
-
-SEASONS: tuple[str, ...] = ("spring", "summer", "autumn", "winter")
 
 # (formality, warmth_weight, default_traits)
 CATEGORY_DEFAULTS: dict[str, tuple[int, int, tuple[str, ...]]] = {
@@ -209,14 +93,6 @@ _CACHE_LOCK = threading.Lock()
 _CLIP_CACHE: dict[tuple[str, int], tuple[Any, dict[str, np.ndarray]]] = {}
 _TEXT_SESSION_CACHE: dict[str, tuple[Any, Any]] = {}
 _TEXT_EMB_CACHE: dict[tuple[str, str, str], np.ndarray] = {}
-
-
-def default_seasons_for_warmth(warmth_weight: int) -> list[str]:
-    if warmth_weight <= 2:
-        return ["spring", "summer"]
-    if warmth_weight == 3:
-        return ["spring", "summer", "autumn", "winter"]
-    return ["autumn", "winter"]
 
 
 def _softmax(logits: np.ndarray, tau: float = _TAU) -> np.ndarray:

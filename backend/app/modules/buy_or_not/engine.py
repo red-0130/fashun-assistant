@@ -8,10 +8,9 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any
 
+from app.core.garment import default_candidate_name, merge_scan_attributes
 from app.core.vector import cosine_similarity
 from app.modules.outfits.solver import OutfitSolver
-from app.vision.color_oklch import hex_to_oklch_color
-from app.vision.fashion_clip import default_seasons_for_warmth
 
 UNLOCK_MIN_SCORE = 72.0
 UNLOCK_CAP = 20
@@ -72,68 +71,6 @@ def _redundancy_penalty(max_sim: float) -> float:
     if max_sim <= 0.95:
         return 220.0 * (max_sim - 0.80)
     return 35.0
-
-
-def _normalize_color_dicts(raw_colors: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
-    if not raw_colors:
-        return [hex_to_oklch_color("#808080", 1.0)]
-    total = sum(float(c.get("ratio", 1.0)) for c in raw_colors)
-    if total <= 0:
-        total = 1.0
-    out: list[dict[str, Any]] = []
-    for c in raw_colors[:3]:
-        ratio = float(c.get("ratio", 1.0)) / total
-        if all(k in c and c[k] is not None for k in ("l", "c", "h", "hex", "family", "is_neutral")):
-            item = dict(c)
-            item["ratio"] = round(ratio, 4)
-            out.append(item)
-        else:
-            out.append(hex_to_oklch_color(str(c.get("hex", "#808080")), ratio))
-    return out
-
-
-def default_candidate_name(category: str, colors: list[dict[str, Any]]) -> str:
-    family = str(colors[0].get("family", "")).replace("_", " ").strip() if colors else ""
-    cat = category.replace("_", " ").strip()
-    return f"{family} {cat}".strip().title() or "Scanned Item"
-
-
-def merge_scan_attributes(
-    extracted: dict[str, Any] | None,
-    overrides: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    merged = dict(extracted or {})
-    if overrides:
-        for key, value in overrides.items():
-            if value is not None:
-                merged[key] = value
-    slot = str(merged.get("slot") or "base_top")
-    category = str(merged.get("category") or "t_shirt")
-    colors = _normalize_color_dicts(merged.get("colors"))
-    pattern = str(merged.get("pattern") or "solid")
-    formality = int(merged.get("formality") if merged.get("formality") is not None else 3)
-    warmth_weight = int(
-        merged.get("warmth_weight") if merged.get("warmth_weight") is not None else 2
-    )
-    weather_traits = list(merged.get("weather_traits") or [])
-    seasons = (
-        list(merged["seasons"])
-        if merged.get("seasons") is not None
-        else default_seasons_for_warmth(warmth_weight)
-    )
-    merged.update(
-        {
-            "slot": slot,
-            "category": category,
-            "colors": colors,
-            "pattern": pattern,
-            "formality": max(1, min(5, formality)),
-            "warmth_weight": max(1, min(5, warmth_weight)),
-            "weather_traits": weather_traits,
-            "seasons": seasons,
-        }
-    )
-    return merged
 
 
 def build_candidate_from_scan(

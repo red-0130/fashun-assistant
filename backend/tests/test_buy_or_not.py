@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.vector import EMBEDDING_DIM
 from app.db.models import Garment, StagedScan
 from app.modules.buy_or_not.engine import build_candidate_from_scan, evaluate_buy_or_not
-from app.modules.scanner.router import purge_expired_staged_scans
+from app.modules.scanner.service import purge_expired_staged_scans
 from app.vision.color_oklch import hex_to_oklch_color
 from tests.conftest import register_user
 
@@ -405,6 +405,7 @@ async def test_ephemeral_isolation_wishlist_copy_promote_discard_and_gc(
     assert promoted.status_code == 201, promoted.text
     assert promoted.json()["name"] == "Bought Blazer"
     assert promoted.json()["purchase_price_cents"] == 22000
+    assert promoted.json()["seasons_json"] == ["spring", "autumn", "winter"]
     assert fired == ["garment.created"]
     assert (await client.get(f"/api/v1/scans/{scan2.id}", headers=ha)).status_code == 404
     assert len((await client.get("/api/v1/garments", headers=ha)).json()) == 1
