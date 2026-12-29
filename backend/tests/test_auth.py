@@ -130,3 +130,54 @@ async def test_bearer_exempt_from_csrf_and_rejects_bad_tokens(client: httpx.Asyn
         headers={"Authorization": f"Bearer {expired}"},
     )
     assert exp_resp.status_code == 401
+
+
+@pytest.mark.anyio
+async def test_patch_me_preferences(client: httpx.AsyncClient) -> None:
+    await register_user(client, "carol@example.com", display_name="Carol")
+    csrf = client.cookies["csrf_token"]
+
+    # Cookie mutation without CSRF -> 403
+    no_csrf = await client.patch(
+        "/api/v1/auth/me",
+        json={"default_lat": 37.7749, "default_lon": -122.4194},
+    )
+    assert no_csrf.status_code == 403
+
+    # Update coordinates and ai_features_enabled with CSRF header
+    resp = await client.patch(
+        "/api/v1/auth/me",
+        headers={"X-CSRF-Token": csrf},
+        json={
+            "default_lat": 37.7749,
+            "default_lon": -122.4194,
+            "ai_features_enabled": False,
+        },
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["display_name"] == "Carol"
+    assert body["default_lat"] == pytest.approx(37.7749)
+    assert body["default_lon"] == pytest.approx(-122.4194)
+    assert body["ai_features_enabled"] is False
+
+    # Whitespace-only display_name -> 422
+    bad_name = await client.patch(
+        "/api/v1/auth/me",
+        headers={"X-CSRF-Token": csrf},
+        json={"display_name": "   "},
+    )
+    assert bad_name.status_code == 422
+
+    # Partial update preserves untouched fields
+    rename = await client.patch(
+        "/api/v1/auth/me",
+        headers={"X-CSRF-Token": csrf},
+        json={"display_name": "Caroline"},
+    )
+    assert rename.status_code == 200
+    renamed = rename.json()
+    assert renamed["display_name"] == "Caroline"
+    assert renamed["default_lat"] == pytest.approx(37.7749)
+    assert renamed["default_lon"] == pytest.approx(-122.4194)
+    assert renamed["ai_features_enabled"] is False

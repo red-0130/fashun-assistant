@@ -7,6 +7,8 @@
 	}
 	handle {
 		root * /app/web
+		@no_cache path /sw.js /manifest.webmanifest
+		header @no_cache Cache-Control "no-cache"
 		try_files {path} /index.html
 		file_server
 	}

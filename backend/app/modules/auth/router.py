@@ -50,6 +50,13 @@ class UserOut(BaseModel):
     model_config = {"from_attributes": True}
 
 
+class UserPatchIn(BaseModel):
+    display_name: str | None = Field(default=None, min_length=1, max_length=120)
+    default_lat: float | None = Field(default=None, ge=-90.0, le=90.0)
+    default_lon: float | None = Field(default=None, ge=-180.0, le=180.0)
+    ai_features_enabled: bool | None = None
+
+
 class AuthOut(BaseModel):
     user: UserOut
     access_token: str
@@ -175,6 +182,31 @@ async def logout(
 
 @router.get("/auth/me", response_model=UserOut)
 async def me(current_user: User = Depends(get_current_user)) -> UserOut:
+    return UserOut.model_validate(current_user)
+
+
+@router.patch("/auth/me", response_model=UserOut)
+async def patch_me(
+    payload: UserPatchIn,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+) -> UserOut:
+    fields = payload.model_fields_set
+    if "display_name" in fields:
+        if payload.display_name is None or not payload.display_name.strip():
+            raise HTTPException(status_code=422, detail="display_name must not be empty")
+        current_user.display_name = payload.display_name.strip()
+    if "default_lat" in fields:
+        current_user.default_lat = payload.default_lat
+    if "default_lon" in fields:
+        current_user.default_lon = payload.default_lon
+    if "ai_features_enabled" in fields:
+        if payload.ai_features_enabled is None:
+            raise HTTPException(status_code=422, detail="ai_features_enabled must not be null")
+        current_user.ai_features_enabled = payload.ai_features_enabled
+
+    await session.commit()
+    await session.refresh(current_user)
     return UserOut.model_validate(current_user)
 
 
