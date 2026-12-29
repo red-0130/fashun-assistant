@@ -1,8 +1,10 @@
 import asyncio
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager, suppress
+from datetime import datetime
 
+import httpx
 from fastapi import APIRouter, FastAPI, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import async_sessionmaker
@@ -15,7 +17,7 @@ from app.core.garment import (
 )
 from app.core.storage import StorageBackend, build_storage
 from app.db.session import build_engine
-from app.llm.client import LLMService
+from app.llm import LLMService
 from app.modules.auth.router import router as auth_router
 from app.modules.buy_or_not.router import router as buy_or_not_router
 from app.modules.closet.router import router as closet_router
@@ -30,7 +32,10 @@ logger = logging.getLogger(__name__)
 def create_app(
     settings: Settings | None = None,
     storage: StorageBackend | None = None,
-    llm_service: LLMService | None = None,
+    *,
+    llm_transport: httpx.AsyncBaseTransport | None = None,
+    llm_now_fn: Callable[[], datetime] | None = None,
+    llm_jitter_fn: Callable[[], float] | None = None,
 ) -> FastAPI:
     cfg = settings or Settings()
     engine = build_engine(cfg.database_url)
@@ -77,12 +82,20 @@ def create_app(
     ) -> JSONResponse:
         return JSONResponse(status_code=409, content={"detail": str(exc)})
 
+    registry = build_default_registry(cfg)
     app.state.settings = cfg
     app.state.engine = engine
     app.state.session_maker = session_maker
     app.state.storage = storage or build_storage(cfg)
-    app.state.llm = llm_service or LLMService(cfg, session_maker)
-    app.state.registry = build_default_registry(cfg)
+    app.state.registry = registry
+    app.state.llm = LLMService(
+        cfg,
+        session_maker,
+        registry,
+        transport=llm_transport,
+        now_fn=llm_now_fn,
+        jitter_fn=llm_jitter_fn,
+    )
 
     api = APIRouter(prefix="/api/v1")
 

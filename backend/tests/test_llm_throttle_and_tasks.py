@@ -21,13 +21,10 @@ from sqlalchemy import select
 from app.config import Settings
 from app.core.security import encrypt_secret
 from app.db.models import LLMCircuitState, LLMUsageEvent, User, UserLLMConfig
-from app.llm.client import LLMService
-from app.llm.tasks import (
-    parse_conditions_prompt,
-    parse_prompt_deterministic,
-    refine_scan_with_ai,
-)
+from app.llm import LLMService, parse_prompt_deterministic
 from app.main import create_app
+from app.plugins.protocols import ConditionUISchema, SlotSchedulePolicy
+from app.plugins.registry import PluginRegistry
 from tests.conftest import TEST_SECRET_KEY, register_user
 
 PT_TZ = ZoneInfo("America/Los_Angeles")
@@ -104,16 +101,13 @@ async def _make_app_and_client(
 ):
     cfg = _make_settings(db_url, tmp_path, **setting_overrides)
     transport = httpx.MockTransport(handler)
-    # Create app first to initialize session_maker, then attach custom LLMService.
-    app = create_app(settings=cfg)
-    llm = LLMService(
-        cfg,
-        app.state.session_maker,
-        transport=transport,
-        now_fn=clock or FakeClock(datetime(2026, 6, 1, 18, 0, 0, tzinfo=UTC)),
-        jitter_fn=jitter_fn,
+    app = create_app(
+        settings=cfg,
+        llm_transport=transport,
+        llm_now_fn=clock or FakeClock(datetime(2026, 6, 1, 18, 0, 0, tzinfo=UTC)),
+        llm_jitter_fn=jitter_fn,
     )
-    app.state.llm = llm
+    llm = app.state.llm
     client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver")
     return app, client, llm
 
@@ -201,22 +195,22 @@ async def test_per_user_rpd_and_tpm_fair_share(db_url: str, tmp_path: Path) -> N
             # User A exhausts all 20 daily requests.
             for _ in range(20):
                 async with app.state.session_maker() as session:
-                    _, status = await llm.chat_completion(
+                    _, status = await llm.generate_outfit_stylist_note(
                         session,
                         user_a,
-                        [{"role": "user", "content": "hi"}],
-                        max_completion_tokens=10,
+                        {"name": "Look"},
+                        {"event_type": {"event": "casual"}},
                     )
                     assert status == "enhanced"
             assert calls == 20
 
             # 21st request for User A is throttled without hitting upstream.
             async with app.state.session_maker() as session:
-                _, status_a21 = await llm.chat_completion(
+                _, status_a21 = await llm.generate_outfit_stylist_note(
                     session,
                     user_a,
-                    [{"role": "user", "content": "hi"}],
-                    max_completion_tokens=10,
+                    {"name": "Look"},
+                    {"event_type": {"event": "casual"}},
                 )
                 assert status_a21 == "throttled"
             assert calls == 20
@@ -225,11 +219,11 @@ async def test_per_user_rpd_and_tpm_fair_share(db_url: str, tmp_path: Path) -> N
             await register_user(client, "userb@example.com")
             user_b = await _get_user(app, "userb@example.com")
             async with app.state.session_maker() as session:
-                _, status_b = await llm.chat_completion(
+                _, status_b = await llm.generate_outfit_stylist_note(
                     session,
                     user_b,
-                    [{"role": "user", "content": "hi"}],
-                    max_completion_tokens=10,
+                    {"name": "Look"},
+                    {"event_type": {"event": "casual"}},
                 )
                 assert status_b == "enhanced"
             assert calls == 21
@@ -250,11 +244,11 @@ async def test_per_user_rpd_and_tpm_fair_share(db_url: str, tmp_path: Path) -> N
                 await session.commit()
 
             async with app.state.session_maker() as session:
-                _, status_tpm = await llm.chat_completion(
+                _, status_tpm = await llm.generate_outfit_stylist_note(
                     session,
                     user_b,
-                    [{"role": "user", "content": "hi"}],
-                    max_completion_tokens=50,
+                    {"name": "Look"},
+                    {"event_type": {"event": "casual"}},
                 )
                 assert status_tpm == "throttled"
             assert calls == 21
@@ -315,21 +309,21 @@ async def test_midnight_pt_reset_pst_and_pdt(
 
             # #201 at 23:59:59 PT is throttled.
             async with app.state.session_maker() as session:
-                _, status_before = await llm.chat_completion(
-                    session, user, [{"role": "user", "content": "hi"}], max_completion_tokens=10
+                _, status_before = await llm.generate_outfit_stylist_note(
+                    session, user, {"name": "Look"}, {}
                 )
                 assert status_before == "throttled"
-                llm_status_before = await llm.gate.get_status(session, user)
+                llm_status_before = await llm.get_status(session, user)
                 assert llm_status_before["rpd_global_remaining"] == 0
             assert calls == 0
 
             # Advance 2s -> 00:00:01 PT resets rpd_global_remaining to 200.
             clock.advance(seconds=2)
             async with app.state.session_maker() as session:
-                llm_status_after = await llm.gate.get_status(session, user)
+                llm_status_after = await llm.get_status(session, user)
                 assert llm_status_after["rpd_global_remaining"] == 200
-                _, status_after = await llm.chat_completion(
-                    session, user, [{"role": "user", "content": "hi"}], max_completion_tokens=10
+                _, status_after = await llm.generate_outfit_stylist_note(
+                    session, user, {"name": "Look"}, {}
                 )
                 assert status_after == "enhanced"
             assert calls == 1
@@ -448,7 +442,7 @@ async def test_privacy_cutout_only_and_byok_and_scoped_tasks(db_url: str, tmp_pa
             # 1) refine_scan_with_ai resizes cutout to <=512px RGBA WebP.
             big_cutout = _make_webp_bytes(1024, 768)
             async with app.state.session_maker() as session:
-                updated, ai_status = await refine_scan_with_ai(llm, session, user, big_cutout, {"category": "tshirt"})
+                updated, ai_status = await llm.refine_scan_with_ai(session, user, big_cutout, {"category": "tshirt"})
                 assert ai_status == "enhanced"
                 assert updated is not None
                 assert updated["slot"] == "mid_layer"  # derived from CATEGORY_TO_SLOT["crewneck_sweater"]
@@ -473,7 +467,9 @@ async def test_privacy_cutout_only_and_byok_and_scoped_tasks(db_url: str, tmp_pa
                 assert db_user is not None
                 db_user.ai_features_enabled = False
                 await session.commit()
-                _, status_off = await llm.chat_completion(session, db_user, [{"role": "user", "content": "hi"}])
+                _, status_off = await llm.generate_outfit_stylist_note(
+                    session, db_user, {"name": "Look"}, {}
+                )
                 assert status_off == "disabled"
                 db_user.ai_features_enabled = True
                 await session.commit()
@@ -505,13 +501,13 @@ async def test_privacy_cutout_only_and_byok_and_scoped_tasks(db_url: str, tmp_pa
                 db_user = await session.get(User, user.id)
                 assert db_user is not None
                 # BYOK vision_enabled=False returns disabled without falling back to server key.
-                _, status_no_vis = await refine_scan_with_ai(llm, session, db_user, big_cutout, {})
+                _, status_no_vis = await llm.refine_scan_with_ai(session, db_user, big_cutout, {})
                 assert status_no_vis == "disabled"
                 assert len(captured_requests) == calls_before_vision_off
 
                 # Text-only BYOK bypasses the open server circuit breaker.
-                conditions, status_byok = await parse_conditions_prompt(
-                    llm, session, db_user, "rainy gallery opening on Friday, moody minimalist vibe"
+                conditions, status_byok = await llm.parse_conditions_prompt(
+                    session, db_user, "rainy gallery opening on Friday, moody minimalist vibe"
                 )
                 assert status_byok == "enhanced"
                 assert "mood" in conditions
@@ -678,6 +674,80 @@ async def test_garment_refine_ai_previews_without_mutating_db(
             assert stored.json()["pattern"] == "solid"
             assert stored.json()["formality"] == 2
             assert stored.json()["warmth_weight"] == 1
+    finally:
+        await app.state.engine.dispose()
+
+
+@pytest.mark.anyio
+async def test_parse_conditions_prompt_uses_registry_enums(db_url: str, tmp_path: Path) -> None:
+    class _CustomEventPlugin:
+        condition_id = "event_type"
+        priority = 10
+
+        def ui_schema(self) -> ConditionUISchema:
+            return ConditionUISchema(
+                condition_id=self.condition_id,
+                title="Event",
+                icon="calendar",
+                json_schema={
+                    "type": "object",
+                    "properties": {
+                        "event": {
+                            "type": "string",
+                            "enum": ["runway_custom"],
+                            "default": "runway_custom",
+                        }
+                    },
+                },
+                default_value={"event": "runway_custom"},
+            )
+
+        async def resolve_context(self, raw_params: dict[str, Any], user_context: dict[str, Any]) -> dict[str, Any]:
+            return raw_params
+
+        def adjust_slot_policy(self, resolved_ctx: dict[str, Any], policy: SlotSchedulePolicy) -> SlotSchedulePolicy:
+            return policy
+
+        def allows_garment(self, garment: Any, resolved_ctx: dict[str, Any]) -> tuple[bool, str | None]:
+            return True, None
+
+        def scoring_directives(self, resolved_ctx: dict[str, Any]) -> dict[str, Any]:
+            return {}
+
+    reply_event = "runway_custom"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return _ok_completion(json.dumps({"event_type": {"event": reply_event}}))
+
+    cfg = _make_settings(db_url, tmp_path)
+    app = create_app(settings=cfg)
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://testserver",
+        ) as client:
+            await register_user(client, "enums@example.com")
+            user = await _get_user(app, "enums@example.com")
+
+            registry = PluginRegistry()
+            registry.register_condition(_CustomEventPlugin())
+            llm = LLMService(
+                cfg,
+                app.state.session_maker,
+                registry,
+                transport=httpx.MockTransport(handler),
+            )
+            assert not hasattr(llm, "gate")
+            assert not hasattr(llm, "chat_completion")
+
+            async with app.state.session_maker() as session:
+                parsed, status = await llm.parse_conditions_prompt(session, user, "going to a runway")
+                assert status == "enhanced"
+                assert parsed == {"event_type": {"event": "runway_custom"}}
+
+                reply_event = "not_in_registry"
+                _, bad_status = await llm.parse_conditions_prompt(session, user, "going to a runway")
+                assert bad_status == "degraded"
     finally:
         await app.state.engine.dispose()
 

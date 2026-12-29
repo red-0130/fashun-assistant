@@ -19,8 +19,7 @@ from app.core.garment import (
 from app.core.storage import StorageBackend
 from app.db.models import StagedScan, User, WishlistItem
 from app.db.session import get_owned, get_session
-from app.llm.client import LLMService
-from app.llm.tasks import generate_buy_not_stylist_note
+from app.llm import LLMService
 from app.modules.auth.deps import get_current_user, get_llm_service, get_storage
 from app.modules.buy_or_not.engine import (
     build_candidate_from_scan,
@@ -138,8 +137,8 @@ async def evaluate_scan(
 
     include_ai_note = True if payload is None else payload.include_ai_note
     if include_ai_note:
-        stylist_note, ai_status = await generate_buy_not_stylist_note(
-            llm, session, current_user, merged_attrs, verdict
+        stylist_note, ai_status = await llm.generate_buy_not_stylist_note(
+            session, current_user, merged_attrs, verdict
         )
         verdict["stylist_note"] = stylist_note
         verdict["ai_status"] = ai_status

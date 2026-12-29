@@ -24,8 +24,7 @@ from app.core.garment import (
 )
 from app.core.storage import StorageBackend
 from app.db.models import Garment, StagedScan, User
-from app.llm.client import LLMService
-from app.llm.tasks import refine_scan_with_ai
+from app.llm import LLMService
 from app.vision.ingest import fetch_image_from_url, sanitize_image
 from app.vision.pipeline import run_scan_pipeline
 
@@ -55,8 +54,8 @@ async def _maybe_auto_refine(
 ) -> tuple[dict[str, Any], str, bool]:
     if scan_confidence >= AUTO_REFINE_THRESHOLD:
         return attrs, "disabled", False
-    updated_attrs, ai_status = await refine_scan_with_ai(
-        llm, session, user, cutout_webp, attrs
+    updated_attrs, ai_status = await llm.refine_scan_with_ai(
+        session, user, cutout_webp, attrs
     )
     if updated_attrs:
         attrs = {**attrs, **updated_attrs}
@@ -213,8 +212,8 @@ async def refine_staged_scan_ai(
     except (FileNotFoundError, ValueError) as exc:
         raise GarmentNotFoundError("Scan cutout image not found") from exc
 
-    updated_attrs, ai_status = await refine_scan_with_ai(
-        llm, session, user, cutout_webp, dict(scan.extracted_attributes_json or {})
+    updated_attrs, ai_status = await llm.refine_scan_with_ai(
+        session, user, cutout_webp, dict(scan.extracted_attributes_json or {})
     )
     if updated_attrs:
         scan.extracted_attributes_json = {

@@ -21,8 +21,7 @@ from app.core.garment import (
 )
 from app.core.storage import StorageBackend
 from app.db.models import Garment, User
-from app.llm.client import LLMService
-from app.llm.tasks import refine_scan_with_ai
+from app.llm import LLMService
 
 
 async def list_garments(
@@ -148,8 +147,8 @@ async def refine_garment_ai(
         "weather_traits": list(garment.weather_traits_json or []),
         "seasons": list(garment.seasons_json or []),
     }
-    updated_attrs, ai_status = await refine_scan_with_ai(
-        llm, session, user, cutout_webp, current_attrs
+    updated_attrs, ai_status = await llm.refine_scan_with_ai(
+        session, user, cutout_webp, current_attrs
     )
     return ai_status, (updated_attrs if updated_attrs is not None else current_attrs)
 

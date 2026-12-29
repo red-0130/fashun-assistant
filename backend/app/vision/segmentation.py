@@ -241,11 +241,11 @@ def segment_garment(
     return _run_fixture(img)
 
 
-def _encode_webp(rgba: Image.Image, max_side: int) -> bytes:
-    out = rgba.copy()
+def encode_webp(img: Image.Image, max_side: int, *, quality: int = 86) -> bytes:
+    out = img.copy() if img.mode == "RGBA" else img.convert("RGBA")
     out.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
     buf = BytesIO()
-    out.save(buf, format="WEBP", quality=86)
+    out.save(buf, format="WEBP", quality=quality)
     return buf.getvalue()
 
 
@@ -291,6 +291,6 @@ def build_cutouts(
     padded = Image.new("RGBA", (cw + 2 * pad, ch + 2 * pad), (0, 0, 0, 0))
     padded.paste(crop, (pad, pad))
 
-    cutout_webp = _encode_webp(padded, 1024)
-    thumb_webp = _encode_webp(padded, 256)
+    cutout_webp = encode_webp(padded, 1024)
+    thumb_webp = encode_webp(padded, 256)
     return cutout_webp, thumb_webp, padded

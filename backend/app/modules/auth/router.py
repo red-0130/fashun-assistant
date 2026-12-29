@@ -16,7 +16,7 @@ from app.core.security import (
 )
 from app.db.models import User, UserLLMConfig
 from app.db.session import get_session
-from app.llm.client import LLMService
+from app.llm import LLMService
 from app.modules.auth.deps import (
     ACCESS_COOKIE,
     CSRF_COOKIE,
@@ -288,5 +288,5 @@ async def get_llm_status(
     session: AsyncSession = Depends(get_session),
     llm: LLMService = Depends(get_llm_service),
 ) -> LLMStatusOut:
-    status = await llm.gate.get_status(session, current_user)
+    status = await llm.get_status(session, current_user)
     return LLMStatusOut.model_validate(status)

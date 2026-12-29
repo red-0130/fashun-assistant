@@ -9,8 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import Garment, SavedOutfit, SavedOutfitItem, User
 from app.db.session import get_owned, get_session
-from app.llm.client import LLMService
-from app.llm.tasks import generate_outfit_stylist_note, parse_conditions_prompt
+from app.llm import LLMService
 from app.modules.auth.deps import get_current_user, get_llm_service
 from app.core.garment import BodySlot, GarmentOut
 from app.modules.outfits.solver import (
@@ -175,8 +174,8 @@ async def parse_conditions_prompt_endpoint(
     session: AsyncSession = Depends(get_session),
     llm: LLMService = Depends(get_llm_service),
 ) -> ParsePromptOut:
-    conditions, ai_status = await parse_conditions_prompt(
-        llm, session, current_user, payload.prompt
+    conditions, ai_status = await llm.parse_conditions_prompt(
+        session, current_user, payload.prompt
     )
     return ParsePromptOut(conditions=conditions, ai_status=ai_status)
 
@@ -213,8 +212,7 @@ async def generate_outfits(
     stylist_note: str | None = None
     ai_status = "disabled"
     if payload.include_ai_note and out_outfits:
-        stylist_note, ai_status = await generate_outfit_stylist_note(
-            llm,
+        stylist_note, ai_status = await llm.generate_outfit_stylist_note(
             session,
             current_user,
             out_outfits[0].model_dump(mode="json"),

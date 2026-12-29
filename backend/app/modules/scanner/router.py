@@ -13,7 +13,7 @@ from app.core.garment import GarmentAttributesIn, GarmentOut
 from app.core.storage import StorageBackend
 from app.db.models import StagedScan, User
 from app.db.session import get_session
-from app.llm.client import LLMService
+from app.llm import LLMService
 from app.modules.auth.deps import get_current_user, get_llm_service, get_settings, get_storage
 from app.modules.scanner.service import (
     ScanMode,

@@ -8,7 +8,7 @@ from app.core.security import decode_access_token
 from app.core.storage import StorageBackend
 from app.db.models import User
 from app.db.session import get_session
-from app.llm.client import LLMService
+from app.llm import LLMService
 
 ACCESS_COOKIE = "access_token"
 CSRF_COOKIE = "csrf_token"
