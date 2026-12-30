@@ -22,6 +22,7 @@ from app.modules.auth.router import router as auth_router
 from app.modules.buy_or_not.router import router as buy_or_not_router
 from app.modules.closet.router import router as closet_router
 from app.modules.outfits.router import router as outfits_router
+from app.modules.outfits.solver import SolverValidationError
 from app.modules.scanner.router import router as scanner_router
 from app.modules.scanner.service import purge_expired_staged_scans
 from app.plugins.registry import build_default_registry
@@ -83,6 +84,12 @@ def create_app(
         _request: Request, exc: GarmentConflictError
     ) -> JSONResponse:
         return JSONResponse(status_code=409, content={"detail": str(exc)})
+
+    @app.exception_handler(SolverValidationError)
+    async def _handle_solver_validation(
+        _request: Request, exc: SolverValidationError
+    ) -> JSONResponse:
+        return JSONResponse(status_code=422, content={"detail": str(exc)})
 
     @app.exception_handler(IngestError)
     async def _handle_ingest_error(

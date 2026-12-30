@@ -8,12 +8,19 @@ import httpx
 import numpy as np
 import pytest
 from fastapi import FastAPI
+from contextlib import contextmanager
+
+from sqlalchemy import event
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.config import Settings
+from app.core.garment import GarmentNotFoundError
 from app.core.vector import EMBEDDING_DIM
+from app.db.models import User
+from app.modules.outfits import service as outfits_service
 from app.modules.outfits.solver import (
     CORE_SLOTS,
+    LAYER_ORDER,
     OutfitSolver,
     SolverValidationError,
 )
@@ -411,3 +418,242 @@ async def test_api_conditions_generate_lookbook_crud_isolation_and_409(
     # DELETE outfit
     assert (await client.delete(f"/api/v1/outfits/{outfit_id}", headers=ha)).status_code == 204
     assert (await client.get(f"/api/v1/outfits/{outfit_id}", headers=ha)).status_code == 404
+
+
+@contextmanager
+def _count_selects(engine):
+    selects: list[str] = []
+
+    def _before_exec(_conn, _cursor, statement, _params, _ctx, _executemany):
+        if statement.lstrip().upper().startswith("SELECT"):
+            selects.append(statement)
+
+    event.listen(engine.sync_engine, "before_cursor_execute", _before_exec)
+    try:
+        yield selects
+    finally:
+        event.remove(engine.sync_engine, "before_cursor_execute", _before_exec)
+
+
+@pytest.mark.anyio
+async def test_coordinator_single_closet_fetch_and_reroll_404(
+    client: httpx.AsyncClient,
+    app_instance: FastAPI,
+) -> None:
+    user_a = await register_user(client, "alice_coord@example.com")
+    user_b = await register_user(client, "bob_coord@example.com")
+    ha = _auth_header(user_a["access_token"])
+    uid_a = uuid.UUID(user_a["user"]["id"])
+    uid_b = uuid.UUID(user_b["user"]["id"])
+
+    sm: async_sessionmaker = app_instance.state.session_maker
+    async with sm() as session:
+        top = await seed_garment(session, uid_a, name="Top", slot="base_top", category="t_shirt")
+        bot = await seed_garment(session, uid_a, name="Bot", slot="bottom", category="jeans")
+        shoe = await seed_garment(session, uid_a, name="Shoe", slot="footwear", category="loafers")
+        await seed_garment(session, uid_a, name="Shoe2", slot="footwear", category="chelsea_boots")
+        other_top = await seed_garment(session, uid_b, name="Other", slot="base_top", category="t_shirt")
+        user_obj = await session.get(User, uid_a)
+        assert user_obj is not None
+
+        with _count_selects(app_instance.state.engine) as selects:
+            outcome = await outfits_service.generate_outfits(
+                session,
+                app_instance.state.registry,
+                app_instance.state.llm,
+                user_obj,
+                anchor_garment_ids=[top.id, bot.id],
+                limit=5,
+            )
+        assert len(selects) == 1
+        assert outcome.result.outfits
+
+        with _count_selects(app_instance.state.engine) as selects:
+            alts = await outfits_service.reroll_slot(
+                session,
+                app_instance.state.registry,
+                user_obj,
+                current_items_by_slot={
+                    "base_top": top.id,
+                    "bottom": bot.id,
+                    "footwear": shoe.id,
+                },
+                target_slot="footwear",
+                limit=5,
+            )
+        assert len(selects) == 1
+        assert len(alts) == 1
+
+        with pytest.raises(GarmentNotFoundError):
+            await outfits_service.reroll_slot(
+                session,
+                app_instance.state.registry,
+                user_obj,
+                current_items_by_slot={"base_top": other_top.id},
+                target_slot="footwear",
+            )
+
+    resp = await client.post(
+        "/api/v1/outfits/reroll-slot",
+        headers=ha,
+        json={"current_items_by_slot": {"base_top": str(other_top.id)}, "target_slot": "footwear"},
+    )
+    assert resp.status_code == 404
+
+
+@pytest.mark.anyio
+async def test_coordinator_list_outfits_batch_hydration_no_n_plus_1(
+    client: httpx.AsyncClient,
+    app_instance: FastAPI,
+) -> None:
+    user_a = await register_user(client, "alice_batch@example.com")
+    uid_a = uuid.UUID(user_a["user"]["id"])
+    sm: async_sessionmaker = app_instance.state.session_maker
+
+    async with sm() as session:
+        shoe = await seed_garment(session, uid_a, name="Shoe", slot="footwear", category="loafers")
+        top = await seed_garment(session, uid_a, name="Top", slot="base_top", category="t_shirt")
+        bot = await seed_garment(session, uid_a, name="Bot", slot="bottom", category="jeans")
+        acc = await seed_garment(session, uid_a, name="Belt", slot="accessory", category="belt")
+
+        for idx in range(5):
+            await outfits_service.save_outfit(
+                session,
+                uid_a,
+                name=f"Look {idx}",
+                garment_ids_by_slot={
+                    "accessory": acc.id,
+                    "footwear": shoe.id,
+                    "bottom": bot.id,
+                    "base_top": top.id,
+                },
+                total_score=80.0 + idx,
+            )
+
+        with _count_selects(app_instance.state.engine) as selects:
+            rows, total = await outfits_service.list_outfits(session, uid_a, limit=20, offset=0)
+        assert total == 5
+        assert len(rows) == 5
+        assert len(selects) == 3
+        expected_orders = [
+            LAYER_ORDER["base_top"],
+            LAYER_ORDER["bottom"],
+            LAYER_ORDER["footwear"],
+            LAYER_ORDER["accessory"],
+        ]
+        for row in rows:
+            assert [link.layer_order for link, _g in row.items] == expected_orders
+
+        with _count_selects(app_instance.state.engine) as selects:
+            empty_rows, empty_total = await outfits_service.list_outfits(
+                session, uid_a, limit=20, offset=100
+            )
+        assert empty_total == 5
+        assert empty_rows == []
+        assert len(selects) == 2
+
+
+@pytest.mark.anyio
+async def test_coordinator_save_outfit_invariants_and_single_select(
+    client: httpx.AsyncClient,
+    app_instance: FastAPI,
+) -> None:
+    user_a = await register_user(client, "alice_save@example.com")
+    user_b = await register_user(client, "bob_save@example.com")
+    ha = _auth_header(user_a["access_token"])
+    uid_a = uuid.UUID(user_a["user"]["id"])
+    uid_b = uuid.UUID(user_b["user"]["id"])
+    sm: async_sessionmaker = app_instance.state.session_maker
+
+    async with sm() as session:
+        top = await seed_garment(session, uid_a, name="Top", slot="base_top", category="t_shirt")
+        bot = await seed_garment(session, uid_a, name="Bot", slot="bottom", category="jeans")
+        shoe = await seed_garment(session, uid_a, name="Shoe", slot="footwear", category="loafers")
+        acc1 = await seed_garment(session, uid_a, name="Belt", slot="accessory", category="belt")
+        other_top = await seed_garment(session, uid_b, name="Other", slot="base_top", category="t_shirt")
+
+        with _count_selects(app_instance.state.engine) as selects:
+            saved = await outfits_service.save_outfit(
+                session,
+                uid_a,
+                name="  Layered  ",
+                garment_ids_by_slot={
+                    "accessory": [acc1.id],
+                    "footwear": shoe.id,
+                    "bottom": bot.id,
+                    "base_top": top.id,
+                },
+                total_score=91.0,
+            )
+        # 1 batch garment ownership IN query + 1 refresh(outfit); no post-commit hydrate join.
+        assert len(selects) == 2
+        assert all("saved_outfit_items" not in sql.lower() for sql in selects)
+        assert saved.outfit.name == "Layered"
+        assert [link.slot for link, _g in saved.items] == [
+            "base_top",
+            "bottom",
+            "footwear",
+            "accessory",
+        ]
+
+    # Non-accessory list -> 422
+    resp_list = await client.post(
+        "/api/v1/outfits",
+        headers=ha,
+        json={"garment_ids_by_slot": {"base_top": [str(top.id)]}, "total_score": 80.0},
+    )
+    assert resp_list.status_code == 422
+
+    # Duplicate garment across slots -> 422
+    resp_dup_slot = await client.post(
+        "/api/v1/outfits",
+        headers=ha,
+        json={
+            "garment_ids_by_slot": {"base_top": str(top.id), "bottom": str(top.id)},
+            "total_score": 80.0,
+        },
+    )
+    assert resp_dup_slot.status_code == 422
+
+    # Duplicate garment inside accessory list -> 422
+    resp_dup_acc = await client.post(
+        "/api/v1/outfits",
+        headers=ha,
+        json={
+            "garment_ids_by_slot": {"accessory": [str(acc1.id), str(acc1.id)]},
+            "total_score": 80.0,
+        },
+    )
+    assert resp_dup_acc.status_code == 422
+
+    # Empty garment map and empty accessory list -> 422
+    assert (
+        await client.post(
+            "/api/v1/outfits",
+            headers=ha,
+            json={"garment_ids_by_slot": {}, "total_score": 80.0},
+        )
+    ).status_code == 422
+    assert (
+        await client.post(
+            "/api/v1/outfits",
+            headers=ha,
+            json={"garment_ids_by_slot": {"accessory": []}, "total_score": 80.0},
+        )
+    ).status_code == 422
+
+    # Unowned / unknown garment ID -> 404
+    assert (
+        await client.post(
+            "/api/v1/outfits",
+            headers=ha,
+            json={"garment_ids_by_slot": {"base_top": str(other_top.id)}, "total_score": 80.0},
+        )
+    ).status_code == 404
+    assert (
+        await client.post(
+            "/api/v1/outfits",
+            headers=ha,
+            json={"garment_ids_by_slot": {"base_top": str(uuid.uuid4())}, "total_score": 80.0},
+        )
+    ).status_code == 404
