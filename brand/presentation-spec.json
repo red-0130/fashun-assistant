@@ -1,0 +1,51 @@
+{
+  "brand": "Fashun",
+  "tagline": "Warm editorial wardrobe intelligence",
+  "brief": "A private, local-first wardrobe intelligence web & mobile app that digitizes clothing into clean cutouts and OKLCH palettes, builds context-aware outfits, and gives data-backed Buy/Not verdicts.",
+  "adjectives": [
+    "editorial",
+    "tailored",
+    "perceptive",
+    "quiet",
+    "witty"
+  ],
+  "criteria": "Simple and unforgettable: unmistakable at 16 px favicon scale, crisp in monochrome Warm Stone (#1C1917 / #FAFAF9), zero wardrobe clich\u00e9s (no hangers or AI sparkles).",
+  "mockups": [
+    "app-icon",
+    "website",
+    "favicon-tab",
+    "shopping-bag",
+    "tote",
+    "business-card"
+  ],
+  "nav": [
+    "Closet",
+    "Style Me",
+    "Buy / Not"
+  ],
+  "brand_color": "#1C1917",
+  "tile_color": "#1C1917",
+  "greyscale": false,
+  "round": 2,
+  "designer": "Antigravity Identity Studio",
+  "concepts": [
+    {
+      "name": "The Draped F",
+      "symbol": "digital/fashun-symbol.svg",
+      "lockup": "digital/fashun-logo-horizontal.svg",
+      "symbol_on_tile": "digital/fashun-symbol-white.svg",
+      "lockup_on_dark": "digital/fashun-logo-horizontal-white.svg",
+      "idea": "An architectural viewfinder frame meets a sweeping quarter-circle silk drape to form a quiet couture F.",
+      "rationale": [
+        "Balances rigid computer-vision framing with soft tactile fabric in two pure shapes (11 anchors).",
+        "Pure Warm Stone monochrome keeps colorful garment cutouts as the sole chromatic focal point.",
+        "Includes optically thinned reversed cuts for dark grounds and a wide-gap small-size cut for 16 px tabs."
+      ]
+    }
+  ],
+  "recommendation": "Approved direction \u2014 The Draped F delivered as a full Warm Stone monochrome identity system and integrated live into Fashun Assistant.",
+  "next_steps": [
+    "Optional trademark and reverse-image clearance search before public launch",
+    "Print proof against physical Pantone Black 7 C / 419 C swatches for physical tags or totes"
+  ]
+}

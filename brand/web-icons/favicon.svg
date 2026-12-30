@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-labelledby="title">
+  <title id="title">Fashun</title>
+  <style>
+    path { fill: #1C1917; }
+    @media (prefers-color-scheme: dark) {
+      path { fill: #F5F5F4; }
+    }
+  </style>
+  <path d="M 35.05 15.36 H 226.95 V 65.42 H 89.28 V 240.64 H 35.05 Z M 114.31 102.97 H 206.09 A 91.78 91.78 0 0 1 114.31 194.75 Z"/>
+</svg>

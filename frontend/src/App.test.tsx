@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { App } from "./App";
 import { createInMemoryBackendPort } from "./api/memoryPort";
+import { BrandBadge } from "./components/BrandMark";
 import {
   formatCategoryLabel,
   formatPrice,
@@ -9,6 +10,7 @@ import {
   VerdictBadge,
 } from "./components/Primitives";
 import type { Garment, LLMStatus, User } from "./api/client";
+import { AuthScreen } from "./screens/AuthScreen";
 import { ClosetScreen } from "./screens/ClosetScreen";
 import { GarmentEditSheet } from "./screens/GarmentEditSheet";
 import {
@@ -358,5 +360,44 @@ describe("Garment edit and delete-move", () => {
     const html = renderToStaticMarkup(<App workspace={workspace} initialTab="style-me" />);
     const styleMeHeadings = html.match(/>Style Me<\/h1>/g) ?? [];
     expect(styleMeHeadings).toHaveLength(1);
+  });
+
+  test("BrandBadge renders Draped F SVG in AuthScreen and desktop App sidebar", () => {
+    const badgeMd = renderToStaticMarkup(<BrandBadge size="md" />);
+    expect(badgeMd).toContain("<svg");
+    expect(badgeMd).toContain('viewBox="0 0 256 256"');
+    expect(badgeMd).toContain("M 36 18 H 220");
+
+    const badgeLg = renderToStaticMarkup(<BrandBadge size="lg" />);
+    expect(badgeLg).toContain("<svg");
+    expect(badgeLg).toContain("M 49 27 H 207");
+
+    const authWorkspace = createWardrobeWorkspace(createInMemoryBackendPort(), {
+      booting: false,
+    });
+    const authHtml = renderToStaticMarkup(
+      <WorkspaceProvider workspace={authWorkspace}>
+        <AuthScreen />
+      </WorkspaceProvider>,
+    );
+    expect(authHtml).toContain('viewBox="0 0 256 256"');
+    expect(authHtml).toContain("M 49 27 H 207");
+    expect(authHtml).not.toContain(">FA<");
+
+    const user: User = {
+      id: "u-1",
+      email: "alex@example.com",
+      display_name: "Alex Morgan",
+      default_lat: null,
+      default_lon: null,
+      ai_features_enabled: true,
+    };
+    const appWorkspace = createWardrobeWorkspace(
+      createInMemoryBackendPort({ user, garments: [sampleGarment] }),
+      { user, booting: false, garments: [sampleGarment] },
+    );
+    const appHtml = renderToStaticMarkup(<App workspace={appWorkspace} initialTab="closet" />);
+    expect(appHtml).toContain("M 36 18 H 220");
+    expect(appHtml).not.toContain(">FA<");
   });
 });

@@ -1,5 +1,6 @@
 import { type FormEvent, useState } from "react";
 import { getErrorMessage } from "../api/port";
+import { BrandBadge } from "../components/BrandMark";
 import { useWorkspace } from "../workspace/WorkspaceContext";
 
 type AuthMode = "login" | "register";
@@ -38,9 +39,7 @@ export function AuthScreen() {
     <main className="flex min-h-dvh w-full items-center justify-center bg-light-background px-4 py-10 text-light-on-background dark:bg-dark-background dark:text-dark-on-background">
       <div className="w-full max-w-[400px] rounded-2xl border border-light-outline bg-light-surface p-6 shadow-sm dark:border-dark-outline dark:bg-dark-surface">
         <div className="flex flex-col items-center text-center">
-          <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-light-primary text-sm font-semibold tracking-wider text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary">
-            FA
-          </div>
+          <BrandBadge size="lg" />
           <h1 className="mt-4 font-headline text-2xl font-semibold tracking-tight text-light-on-surface dark:text-dark-on-surface">
             Fashun Assistant
           </h1>

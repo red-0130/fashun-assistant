@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { createHttpBackendPort } from "./api/port";
+import { BrandBadge } from "./components/BrandMark";
 import { Icon } from "./components/Icon";
 import { ThrottlePill } from "./components/Primitives";
 import { AuthScreen } from "./screens/AuthScreen";
@@ -116,9 +117,7 @@ function AppShell({ initialTab }: { initialTab?: Tab }) {
     return (
       <main className="flex min-h-dvh items-center justify-center bg-light-background text-light-on-background dark:bg-dark-background dark:text-dark-on-background">
         <div className="flex flex-col items-center gap-3">
-          <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-light-primary text-sm font-semibold tracking-wider text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary">
-            FA
-          </div>
+          <BrandBadge size="lg" />
           <p className="text-xs text-light-on-surface-variant dark:text-dark-on-surface-variant">
             Loading wardrobe...
           </p>
@@ -207,9 +206,7 @@ function AppShell({ initialTab }: { initialTab?: Tab }) {
       {/* Desktop persistent left sidebar rail (>= lg) */}
       <aside className="hidden lg:sticky lg:top-0 lg:flex lg:h-dvh lg:w-[220px] lg:shrink-0 lg:flex-col lg:border-r lg:border-light-outline lg:bg-light-surface lg:p-4 dark:lg:border-dark-outline dark:lg:bg-dark-surface">
         <div className="flex items-center gap-2.5 px-1">
-          <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-light-primary text-xs font-semibold tracking-wider text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary">
-            FA
-          </div>
+          <BrandBadge size="md" />
           <span className="font-headline text-base font-semibold tracking-tight text-light-on-surface dark:text-dark-on-surface">
             Fashun
           </span>
