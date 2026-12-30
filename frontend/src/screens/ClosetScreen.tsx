@@ -482,11 +482,7 @@ export function ClosetScreen({
             </div>
           ) : (
             wishlist.map((item) => {
-              const snap = (item.verdict_snapshot_json ?? {}) as {
-                verdict?: string;
-                buy_score?: number;
-                unlocked_count?: number;
-              };
+              const snap = item.verdict_snapshot_json;
               const confirming = confirmWishlistDeleteId === item.id;
               return (
                 <article

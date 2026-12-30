@@ -17,32 +17,6 @@ export interface BuyNotScreenProps {
   onOpenSettings: () => void;
 }
 
-interface SampleOutfitItem {
-  id: string;
-  name: string;
-  slot: string;
-  category: string;
-  thumb_image_key: string;
-  is_candidate?: boolean;
-}
-
-interface SampleOutfit {
-  temp_c?: number;
-  event?: string;
-  total_score: number;
-  template?: string;
-  items_by_slot: Record<string, SampleOutfitItem>;
-}
-
-interface PairwiseItem {
-  garment_id: string;
-  name: string;
-  slot: string;
-  category: string;
-  thumb_image_key: string;
-  score: number;
-}
-
 export function BuyNotScreen({ onOpenSettings }: BuyNotScreenProps) {
   const { workspace } = useWorkspace();
   const [scan, setScan] = useState<StagedScan | null>(null);
@@ -132,8 +106,8 @@ export function BuyNotScreen({ onOpenSettings }: BuyNotScreenProps) {
       ? attrs.name.trim()
       : formatCategoryLabel(String(attrs.category ?? "item"));
   const isThrottled = isAiStatusThrottled(verdict?.ai_status);
-  const sampleOutfits = (verdict?.sample_outfits ?? []) as unknown as SampleOutfit[];
-  const pairwise = (verdict?.pairwise_compatibility ?? []) as unknown as PairwiseItem[];
+  const sampleOutfits = verdict?.sample_outfits ?? [];
+  const pairwise = verdict?.pairwise_compatibility ?? [];
 
   return (
     <div className="flex min-h-full flex-col bg-light-background text-light-on-background dark:bg-dark-background dark:text-dark-on-background">
@@ -288,7 +262,7 @@ export function BuyNotScreen({ onOpenSettings }: BuyNotScreenProps) {
                           </div>
                           <div className="flex items-center justify-between text-xs">
                             <span className="text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                              {outfit.temp_c !== undefined ? `${Math.round(outfit.temp_c)}°C` : "Look"}
+                              {Math.round(outfit.temp_c)}°C
                             </span>
                             <span className="font-mono font-semibold tabular-nums">
                               {Math.round(outfit.total_score)}/100
@@ -309,9 +283,9 @@ export function BuyNotScreen({ onOpenSettings }: BuyNotScreenProps) {
                   Similar Items You Already Own
                 </h3>
                 <div className="space-y-2.5">
-                  {verdict.duplicates.map((d, idx) => (
+                  {verdict.duplicates.map((d) => (
                     <div
-                      key={d.garment_id ?? d.id ?? String(idx)}
+                      key={d.garment_id}
                       className="grid grid-cols-[1fr_auto_1fr] items-center gap-2 rounded-2xl bg-light-surface/85 p-2.5 text-light-on-surface dark:bg-dark-surface/85 dark:text-dark-on-surface"
                     >
                       <CutoutWell
@@ -321,18 +295,18 @@ export function BuyNotScreen({ onOpenSettings }: BuyNotScreenProps) {
                       />
                       <div className="text-center">
                         <p className="font-mono text-xs font-semibold tabular-nums">
-                          {Math.round((d.similarity ?? 0) * 100)}%
+                          {Math.round(d.similarity * 100)}%
                         </p>
                         <p className="text-[10px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
                           similar
                         </p>
                         <p className="mt-1 font-mono text-[10px] tabular-nums text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                          ΔE {(d.delta_e ?? 0).toFixed(2)}
+                          ΔE {d.delta_e.toFixed(2)}
                         </p>
                       </div>
                       <CutoutWell
-                        src={d.thumb_image_key ? blobUrl(d.thumb_image_key) : null}
-                        alt={d.name ?? "Similar owned item"}
+                        src={blobUrl(d.thumb_image_key)}
+                        alt={d.name}
                         className="rounded-xl"
                       />
                     </div>

@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.vector import EMBEDDING_DIM
 from app.db.models import Garment, StagedScan
-from app.modules.buy_or_not.engine import build_candidate_from_scan, evaluate_buy_or_not
+from app.modules.buy_or_not.service import build_candidate_from_scan, evaluate_buy_or_not
 from app.modules.scanner.service import purge_expired_staged_scans
 from app.vision.color_oklch import hex_to_oklch_color
 from tests.conftest import register_user
@@ -486,5 +486,118 @@ async def test_buy_or_not_performance_under_180ms_on_300_items(
     verdict = await evaluate_buy_or_not(candidate, closet, app_instance.state.registry)
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
 
-    assert verdict["verdict"] in ("STRONG_BUY", "CONDITIONAL_BUY", "SKIP")
+    assert verdict.verdict in ("STRONG_BUY", "CONDITIONAL_BUY", "SKIP")
     assert elapsed_ms < 180.0, f"Buy/Not evaluation took {elapsed_ms:.2f}ms (budget: <180ms)"
+
+
+async def test_wishlist_lazy_cache_reuse_invalidation_and_422_validation(
+    client: httpx.AsyncClient,
+    app_instance: FastAPI,
+) -> None:
+    user = await register_user(client, "cache@example.com")
+    uid = uuid.UUID(user["user"]["id"])
+    headers = _auth(user["access_token"])
+
+    base_vec = _unit_vec(505)
+    async with app_instance.state.session_maker() as session:
+        await _add_garment(
+            session, uid, name="Shirt A", slot="base_top", category="dress_shirt",
+            hex_color="#f4f4f4", formality=4, warmth_weight=2, embedding=base_vec,
+        )
+        await _add_garment(
+            session, uid, name="Trousers A", slot="bottom", category="tailored_trousers",
+            hex_color="#22252a", formality=4, warmth_weight=2, embedding=base_vec,
+        )
+        await _add_garment(
+            session, uid, name="Oxfords A", slot="footwear", category="oxford_derby",
+            hex_color="#1c1c1c", formality=5, warmth_weight=2, embedding=base_vec,
+        )
+        scan = await _add_staged_scan(
+            session, app_instance, uid, slot="outerwear", category="blazer",
+            hex_color="#1f2e46", formality=4, warmth_weight=3, embedding=base_vec,
+        )
+        scan_id = scan.id
+
+    # Invalid (slot, category) override -> 422 on evaluate and wishlist
+    bad_override = {"attribute_overrides": {"slot": "outerwear", "category": "jeans"}}
+    assert (
+        await client.post(
+            f"/api/v1/buy-or-not/{scan_id}/evaluate", headers=headers, json=bad_override
+        )
+    ).status_code == 422
+    assert (
+        await client.post(
+            f"/api/v1/buy-or-not/{scan_id}/wishlist", headers=headers, json=bad_override
+        )
+    ).status_code == 422
+
+    # Evaluate and check typed breakdown + RuleScore structure
+    eval_resp = await client.post(
+        f"/api/v1/buy-or-not/{scan_id}/evaluate",
+        headers=headers,
+        json={"include_ai_note": False},
+    )
+    assert eval_resp.status_code == 200, eval_resp.text
+    verdict = eval_resp.json()
+    assert set(verdict["score_breakdown"].keys()) == {
+        "unlock_score",
+        "top_quality",
+        "gap_bonus",
+        "duplicate_penalty",
+        "redundancy_score",
+    }
+    assert len(verdict["sample_outfits"]) >= 1
+    for outfit in verdict["sample_outfits"]:
+        for rule_id, entry in outfit["score_breakdown"].items():
+            assert entry["rule_id"] == rule_id
+            assert isinstance(entry["score"], (int, float))
+            assert isinstance(entry["weight"], (int, float))
+            assert isinstance(entry["reasons"], list)
+
+    # Seed cached stylist_note & ai_status to prove unchanged overrides reuse cached verdict
+    async with app_instance.state.session_maker() as session:
+        stored = await session.get(StagedScan, scan_id)
+        assert stored is not None and stored.buy_not_verdict_json is not None
+        stored.buy_not_verdict_json = {
+            **stored.buy_not_verdict_json,
+            "stylist_note": "Cached note stays intact",
+            "ai_status": "enhanced",
+        }
+        await session.commit()
+
+    unchanged_resp = await client.post(
+        f"/api/v1/buy-or-not/{scan_id}/wishlist",
+        headers=headers,
+        json={
+            "name": "Same Attrs Blazer",
+            "attribute_overrides": {
+                "name": "Same Attrs Blazer",
+                "slot": "outerwear",
+                "category": "blazer",
+                "formality": 4,
+                "warmth_weight": 3,
+                "pattern": "solid",
+                "weather_traits": [],
+                "seasons": ["spring", "autumn", "winter"],
+                "colors": [hex_to_oklch_color("#1f2e46", 1.0)],
+            },
+        },
+    )
+    assert unchanged_resp.status_code == 201, unchanged_resp.text
+    snap = unchanged_resp.json()["verdict_snapshot_json"]
+    assert snap["stylist_note"] == "Cached note stays intact"
+    assert snap["ai_status"] == "enhanced"
+
+    # Changing an evaluation attribute invalidates cache and recomputes verdict
+    changed_resp = await client.post(
+        f"/api/v1/buy-or-not/{scan_id}/wishlist",
+        headers=headers,
+        json={
+            "name": "Re-evaluated Blazer",
+            "attribute_overrides": {"formality": 1},
+        },
+    )
+    assert changed_resp.status_code == 201, changed_resp.text
+    snap2 = changed_resp.json()["verdict_snapshot_json"]
+    assert snap2["stylist_note"] is None
+    assert snap2["ai_status"] == "disabled"

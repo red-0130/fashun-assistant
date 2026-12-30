@@ -7,6 +7,7 @@ from app.vision.color_oklch import (
     classify_color,
     extract_palette,
     hex_to_oklch_color,
+    oklab_delta_e,
     oklab_to_srgb,
     srgb_to_oklab,
 )
@@ -60,3 +61,24 @@ def test_two_tone_palette_ratios_and_determinism() -> None:
     assert p1[0]["family"] == "red"
     assert p1[1]["family"] == "blue"
     assert abs(sum(c["ratio"] for c in p1) - 1.0) < 1e-3
+
+
+def test_oklab_delta_e() -> None:
+    navy = hex_to_oklch_color("#1f2e46")
+    cream = hex_to_oklch_color("#f7f3e3")
+
+    assert oklab_delta_e(navy["l"], navy["c"], navy["h"], navy["l"], navy["c"], navy["h"]) == 0.0
+    d_ab = oklab_delta_e(navy["l"], navy["c"], navy["h"], cream["l"], cream["c"], cream["h"])
+    d_ba = oklab_delta_e(cream["l"], cream["c"], cream["h"], navy["l"], navy["c"], navy["h"])
+    assert d_ab == d_ba
+
+    lab = srgb_to_oklab(
+        np.array(
+            [
+                [0x1F / 255.0, 0x2E / 255.0, 0x46 / 255.0],
+                [0xF7 / 255.0, 0xF3 / 255.0, 0xE3 / 255.0],
+            ]
+        )
+    )
+    expected = float(np.linalg.norm(lab[0] - lab[1]))
+    assert abs(d_ab - expected) < 1e-3

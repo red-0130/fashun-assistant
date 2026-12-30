@@ -65,6 +65,17 @@ def _oklab_to_lch(l: float, a: float, b: float) -> tuple[float, float, float]:
     return float(l), float(c), float(h)
 
 
+def oklab_delta_e(
+    l1: float, c1: float, h1: float, l2: float, c2: float, h2: float
+) -> float:
+    r1 = math.radians(float(h1))
+    r2 = math.radians(float(h2))
+    dl = float(l1) - float(l2)
+    da = float(c1) * math.cos(r1) - float(c2) * math.cos(r2)
+    db = float(c1) * math.sin(r1) - float(c2) * math.sin(r2)
+    return math.sqrt(dl * dl + da * da + db * db)
+
+
 def _srgb_to_hex(rgb: np.ndarray) -> str:
     arr = np.clip(np.round(np.asarray(rgb, dtype=np.float64) * 255.0), 0, 255).astype(int)
     return f"#{arr[0]:02x}{arr[1]:02x}{arr[2]:02x}"

@@ -9,6 +9,7 @@ from app.core.storage import StorageBackend
 from app.db.models import User
 from app.db.session import get_session
 from app.llm import LLMService
+from app.plugins.registry import PluginRegistry
 from app.vision import VisionRuntime
 
 ACCESS_COOKIE = "access_token"
@@ -31,6 +32,10 @@ def get_llm_service(request: Request) -> LLMService:
 
 def get_vision_runtime(request: Request) -> VisionRuntime:
     return request.app.state.vision
+
+
+def get_registry(request: Request) -> PluginRegistry:
+    return request.app.state.registry
 
 
 async def get_current_user(

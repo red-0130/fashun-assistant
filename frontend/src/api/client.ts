@@ -360,32 +360,74 @@ export interface SavedOutfit {
 
 /* ---------- Buy-or-Not & Wishlist Types ---------- */
 
+export type VerdictLabel = "STRONG_BUY" | "CONDITIONAL_BUY" | "SKIP";
+
+export interface RuleScore {
+  rule_id: string;
+  score: number;
+  weight: number;
+  reasons: string[];
+}
+
+export interface SampleOutfitItem {
+  id: string;
+  name: string;
+  slot: string;
+  category: string;
+  thumb_image_key: string;
+  is_candidate: boolean;
+}
+
+export interface SampleOutfit {
+  temp_c: number;
+  event: string;
+  total_score: number;
+  template: string;
+  items_by_slot: Record<string, SampleOutfitItem>;
+  score_breakdown: Record<string, RuleScore>;
+}
+
 export interface BuyOrNotDuplicate {
-  garment_id?: string;
-  id?: string;
-  name?: string;
-  category?: string;
-  slot?: string;
-  similarity?: number;
-  delta_e?: number;
-  thumb_image_key?: string;
-  cutout_image_key?: string;
-  [key: string]: unknown;
+  garment_id: string;
+  name: string;
+  slot: string;
+  category: string;
+  thumb_image_key: string;
+  similarity: number;
+  delta_e: number;
+  cosine_similarity: number;
+}
+
+export interface PairwiseCompatibilityItem {
+  garment_id: string;
+  name: string;
+  slot: string;
+  category: string;
+  thumb_image_key: string;
+  score: number;
+}
+
+export interface BuyOrNotScoreBreakdown {
+  unlock_score: number;
+  top_quality: number;
+  gap_bonus: number;
+  duplicate_penalty: number;
+  redundancy_score: number;
 }
 
 export interface BuyOrNotVerdict {
-  verdict: "STRONG_BUY" | "CONDITIONAL_BUY" | "SKIP" | string;
+  verdict: VerdictLabel;
   verdict_reason: string;
   buy_score: number;
   unlocked_count: number;
-  sample_outfits: Record<string, unknown>[];
+  sample_outfits: SampleOutfit[];
   duplicates: BuyOrNotDuplicate[];
   redundancy_score: number;
   gap_bonus: number;
   gap_bonus_reason: string | null;
   is_bootstrapping: boolean;
-  pairwise_compatibility: Record<string, unknown>[];
-  score_breakdown: Record<string, unknown>;
+  pairwise_compatibility: PairwiseCompatibilityItem[];
+  score_breakdown: BuyOrNotScoreBreakdown;
   stylist_note: string | null;
   ai_status: string;
 }
