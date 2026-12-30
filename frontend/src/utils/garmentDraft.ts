@@ -1,10 +1,8 @@
-import { useCallback, useEffect, useState } from "react";
 import {
   BODY_SLOTS,
   PATTERNS,
   SEASONS,
   SLOT_CATEGORIES,
-  apiFetch,
   type BodySlot,
   type ColorSwatch,
   type Garment,
@@ -12,7 +10,6 @@ import {
   type StagedScan,
 } from "../api/client";
 import { formatCategoryLabel } from "../components/Primitives";
-import { useOnlineStatus } from "./pwa";
 
 export interface GarmentDraft {
   name: string;
@@ -435,38 +432,5 @@ export function buildRefineNotice(
   return {
     tone: "success",
     text: `AI refined: ${changed.join(", ")}${opts?.saveHint ? " — save to keep." : ""}`,
-  };
-}
-
-export function useLlmStatus() {
-  const [llmStatus, setLlmStatus] = useState<LLMStatus | null>(null);
-  const isOnline = useOnlineStatus();
-
-  const refreshLlmStatus = useCallback(async () => {
-    try {
-      const status = await apiFetch<LLMStatus>("/api/v1/settings/llm-status");
-      setLlmStatus(status);
-    } catch {
-      // Keep previous status; initial null hides unconfirmed AI button.
-    }
-  }, []);
-
-  useEffect(() => {
-    let active = true;
-    void apiFetch<LLMStatus>("/api/v1/settings/llm-status")
-      .then((status) => {
-        if (active) setLlmStatus(status);
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, []);
-
-  return {
-    llmStatus,
-    isOnline,
-    refineBtn: getRefineButtonState(llmStatus, isOnline),
-    refreshLlmStatus,
   };
 }

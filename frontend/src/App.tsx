@@ -1,12 +1,5 @@
-import { useCallback, useEffect, useState } from "react";
-import {
-  ApiError,
-  apiFetch,
-  type Garment,
-  type SavedOutfit,
-  type User,
-  type WishlistItem,
-} from "./api/client";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { createHttpBackendPort } from "./api/port";
 import { Icon } from "./components/Icon";
 import { ThrottlePill } from "./components/Primitives";
 import { AuthScreen } from "./screens/AuthScreen";
@@ -16,19 +9,20 @@ import { ScannerSheet } from "./screens/ScannerSheet";
 import { SettingsScreen } from "./screens/SettingsScreen";
 import { StyleMeScreen } from "./screens/StyleMeScreen";
 import { useOnlineStatus } from "./utils/pwa";
+import {
+  createWardrobeWorkspace,
+  type WardrobeWorkspace,
+} from "./workspace/wardrobeWorkspace";
+import { WorkspaceProvider, useWorkspace } from "./workspace/WorkspaceContext";
 
-type Tab = "closet" | "style-me" | "buy-not" | "settings";
-
-interface PaginatedOutfits {
-  items: SavedOutfit[];
-  total: number;
-  limit: number;
-  offset: number;
-}
+export type Tab = "closet" | "style-me" | "buy-not" | "settings";
 
 const VALID_TABS = new Set<Tab>(["closet", "style-me", "buy-not", "settings"]);
 
 function parseHash(): { tab: Tab; scanOpen: boolean } {
+  if (typeof window === "undefined") {
+    return { tab: "closet", scanOpen: false };
+  }
   const raw = window.location.hash.replace(/^#/, "");
   if (raw === "scan") {
     return { tab: "closet", scanOpen: true };
@@ -46,59 +40,35 @@ function userInitials(name: string): string {
   return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
 }
 
-export function App() {
-  const online = useOnlineStatus();
-  const [user, setUser] = useState<User | null>(null);
-  const [booting, setBooting] = useState(true);
-  const [bootError, setBootError] = useState<string | null>(null);
+export interface AppProps {
+  workspace?: WardrobeWorkspace;
+  initialTab?: Tab;
+}
 
-  const [tab, setTab] = useState<Tab>(() => {
-    const initial = parseHash();
-    return initial.tab;
-  });
+export function App({ workspace: workspaceProp, initialTab }: AppProps = {}) {
+  const workspace = useMemo(
+    () => workspaceProp ?? createWardrobeWorkspace(createHttpBackendPort()),
+    [workspaceProp],
+  );
+  return (
+    <WorkspaceProvider workspace={workspace}>
+      <AppShell initialTab={initialTab} />
+    </WorkspaceProvider>
+  );
+}
+
+function AppShell({ initialTab }: { initialTab?: Tab }) {
+  const online = useOnlineStatus();
+  const { workspace, state } = useWorkspace();
+  const { user, booting, bootError, loadError, throttled } = state;
+
+  const [tab, setTab] = useState<Tab>(() => initialTab ?? parseHash().tab);
   const [scanOpen, setScanOpen] = useState<boolean>(() => parseHash().scanOpen);
   const [lastTabBeforeScan, setLastTabBeforeScan] = useState<Tab>("closet");
 
-  const [garments, setGarments] = useState<Garment[]>([]);
-  const [outfits, setOutfits] = useState<SavedOutfit[]>([]);
-  const [wishlist, setWishlist] = useState<WishlistItem[]>([]);
-  const [anchors, setAnchors] = useState<Garment[]>([]);
-  const [throttled, setThrottled] = useState(false);
-
-  const loadWorkspaceData = useCallback(async () => {
-    const [gRes, oRes, wRes] = await Promise.allSettled([
-      apiFetch<Garment[]>("/api/v1/garments"),
-      apiFetch<PaginatedOutfits>("/api/v1/outfits"),
-      apiFetch<WishlistItem[]>("/api/v1/wishlist"),
-    ]);
-    if (gRes.status === "fulfilled") setGarments(gRes.value);
-    if (oRes.status === "fulfilled") setOutfits(oRes.value.items);
-    if (wRes.status === "fulfilled") setWishlist(wRes.value);
-  }, []);
-
-  const bootstrap = useCallback(async () => {
-    setBooting(true);
-    setBootError(null);
-    try {
-      const me = await apiFetch<User>("/api/v1/auth/me");
-      setUser(me);
-      await loadWorkspaceData();
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
-        setUser(null);
-      } else {
-        setBootError(
-          err instanceof ApiError ? err.detail : "Unable to reach the server.",
-        );
-      }
-    } finally {
-      setBooting(false);
-    }
-  }, [loadWorkspaceData]);
-
   useEffect(() => {
-    void bootstrap();
-  }, [bootstrap]);
+    void workspace.bootstrap();
+  }, [workspace]);
 
   // Sync URL hash for tab navigation and back-button / iOS edge-swipe closing of ScannerSheet
   useEffect(() => {
@@ -142,80 +112,6 @@ export function App() {
     }
   }, [lastTabBeforeScan]);
 
-  const handleAuth = useCallback(
-    (authedUser: User) => {
-      setUser(authedUser);
-      setBootError(null);
-      void loadWorkspaceData();
-    },
-    [loadWorkspaceData],
-  );
-
-  const handleLogout = useCallback(() => {
-    setUser(null);
-    setGarments([]);
-    setOutfits([]);
-    setWishlist([]);
-    setAnchors([]);
-    setThrottled(false);
-  }, []);
-
-  const handleGarmentCommitted = useCallback((g: Garment) => {
-    setGarments((prev) => [g, ...prev.filter((item) => item.id !== g.id)]);
-  }, []);
-
-  const handleGarmentUpdated = useCallback((g: Garment) => {
-    setGarments((prev) => prev.map((item) => (item.id === g.id ? g : item)));
-    setAnchors((prev) => prev.map((item) => (item.id === g.id ? g : item)));
-    setOutfits((prev) =>
-      prev.map((o) => ({
-        ...o,
-        items: o.items.map((it) =>
-          it.garment_id === g.id ? { ...it, garment: g } : it,
-        ),
-      })),
-    );
-  }, []);
-
-  const handleGarmentArchived = useCallback((id: string) => {
-    setGarments((prev) => prev.filter((item) => item.id !== id));
-    setAnchors((prev) => prev.filter((item) => item.id !== id));
-  }, []);
-
-  const handleOutfitSaved = useCallback((o: SavedOutfit) => {
-    setOutfits((prev) => [o, ...prev.filter((item) => item.id !== o.id)]);
-  }, []);
-
-  const handleOutfitDeleted = useCallback((id: string) => {
-    setOutfits((prev) => prev.filter((item) => item.id !== id));
-  }, []);
-
-  const handleWishlisted = useCallback((w: WishlistItem) => {
-    setWishlist((prev) => [w, ...prev.filter((item) => item.id !== w.id)]);
-  }, []);
-
-  const handleWishlistDeleted = useCallback((id: string) => {
-    setWishlist((prev) => prev.filter((item) => item.id !== id));
-  }, []);
-
-  const handleStyleWith = useCallback(
-    (g: Garment) => {
-      setAnchors((prev) =>
-        prev.some((item) => item.id === g.id) ? prev : [...prev, g],
-      );
-      navigateTab("style-me");
-    },
-    [navigateTab],
-  );
-
-  const handleRemoveAnchor = useCallback((id: string) => {
-    setAnchors((prev) => prev.filter((item) => item.id !== id));
-  }, []);
-
-  const handleClearAnchors = useCallback(() => {
-    setAnchors([]);
-  }, []);
-
   if (booting) {
     return (
       <main className="flex min-h-dvh items-center justify-center bg-light-background text-light-on-background dark:bg-dark-background dark:text-dark-on-background">
@@ -240,7 +136,7 @@ export function App() {
           </p>
           <button
             type="button"
-            onClick={() => void bootstrap()}
+            onClick={() => void workspace.bootstrap()}
             className="mt-4 inline-flex min-h-[44px] items-center justify-center rounded-xl bg-light-primary px-5 text-sm font-medium text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary"
           >
             Retry
@@ -251,7 +147,7 @@ export function App() {
   }
 
   if (!user) {
-    return <AuthScreen onAuth={handleAuth} />;
+    return <AuthScreen />;
   }
 
   const navItems: Array<{
@@ -300,28 +196,9 @@ export function App() {
 
   const closetNode = (compact: boolean) => (
     <ClosetScreen
-      garments={garments}
-      outfits={outfits}
-      wishlist={wishlist}
-      onGarmentUpdated={handleGarmentUpdated}
-      onGarmentArchived={handleGarmentArchived}
-      onOutfitDeleted={handleOutfitDeleted}
-      onWishlistDeleted={handleWishlistDeleted}
-      onStyleWith={handleStyleWith}
       onOpenScan={openScan}
+      onOpenStyleMe={() => navigateTab("style-me")}
       compact={compact}
-    />
-  );
-
-  const styleMeNode = (
-    <StyleMeScreen
-      garments={garments}
-      anchors={anchors}
-      onRemoveAnchor={handleRemoveAnchor}
-      onClearAnchors={handleClearAnchors}
-      onOutfitSaved={handleOutfitSaved}
-      onOpenSettings={() => navigateTab("settings")}
-      onThrottleChange={setThrottled}
     />
   );
 
@@ -391,33 +268,48 @@ export function App() {
           </div>
         )}
 
+        {loadError && (
+          <div
+            role="alert"
+            className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-light-error-container px-3.5 py-2.5 text-xs font-medium text-light-on-error-container dark:bg-dark-error-container dark:text-dark-on-error-container"
+          >
+            <span>{loadError}</span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void workspace.loadWorkspaceData()}
+                className="min-h-[32px] rounded-lg border border-current/30 px-2.5 font-semibold"
+              >
+                Retry
+              </button>
+              <button
+                type="button"
+                aria-label="Dismiss load error"
+                onClick={() => workspace.dismissLoadError()}
+                className="flex h-8 w-8 items-center justify-center rounded-lg hover:bg-black/5 dark:hover:bg-white/10"
+              >
+                <Icon name="close" className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+        )}
+
         {tab === "closet" && closetNode(false)}
 
         {tab === "style-me" && (
-          <>
-            <div className="lg:hidden">{styleMeNode}</div>
-            <div className="hidden lg:grid lg:grid-cols-12 lg:gap-8">
-              <div className="lg:col-span-5">{styleMeNode}</div>
-              <div className="lg:col-span-7">{closetNode(true)}</div>
+          <div className="lg:grid lg:grid-cols-12 lg:gap-8">
+            <div className="lg:col-span-5">
+              <StyleMeScreen onOpenSettings={() => navigateTab("settings")} />
             </div>
-          </>
+            <div className="hidden lg:col-span-7 lg:block">{closetNode(true)}</div>
+          </div>
         )}
 
         {tab === "buy-not" && (
-          <BuyNotScreen
-            onPromoted={handleGarmentCommitted}
-            onWishlisted={handleWishlisted}
-            onOpenSettings={() => navigateTab("settings")}
-          />
+          <BuyNotScreen onOpenSettings={() => navigateTab("settings")} />
         )}
 
-        {tab === "settings" && (
-          <SettingsScreen
-            user={user}
-            onUserUpdated={setUser}
-            onLogout={handleLogout}
-          />
-        )}
+        {tab === "settings" && <SettingsScreen />}
       </main>
 
       {/* Mobile fixed 5-item safe-area bottom nav (< lg) */}
@@ -471,10 +363,7 @@ export function App() {
             <ScannerSheet
               mode="closet_draft"
               onClose={closeScan}
-              onCommitted={(g) => {
-                handleGarmentCommitted(g);
-                closeScan();
-              }}
+              onCommitted={closeScan}
             />
           </div>
         </div>

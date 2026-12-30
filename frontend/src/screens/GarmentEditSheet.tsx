@@ -1,11 +1,6 @@
 import { useEffect, useState } from "react";
-import {
-  ApiError,
-  apiFetch,
-  blobUrl,
-  type Garment,
-  type GarmentRefineResponse,
-} from "../api/client";
+import { blobUrl, type Garment } from "../api/client";
+import { getErrorMessage, isAiStatusThrottled } from "../api/port";
 import {
   GarmentAttributeFields,
   GarmentRefineStatusBar,
@@ -16,28 +11,25 @@ import {
   buildGarmentPayload,
   buildRefineNotice,
   draftFromGarment,
+  getRefineButtonState,
   getRefineErrorMessage,
   mergeRefinedAttributes,
-  useLlmStatus,
   type GarmentDraft,
   type RefineNotice,
 } from "../utils/garmentDraft";
+import { useOnlineStatus } from "../utils/pwa";
+import { useWorkspace } from "../workspace/WorkspaceContext";
 
 export interface GarmentEditSheetProps {
   garment: Garment;
   onClose: () => void;
-  onSaved: (g: Garment) => void;
-  onDeleted: (id: string) => void;
 }
 
-export function GarmentEditSheet({
-  garment,
-  onClose,
-  onSaved,
-  onDeleted,
-}: GarmentEditSheetProps) {
+export function GarmentEditSheet({ garment, onClose }: GarmentEditSheetProps) {
+  const { workspace, state } = useWorkspace();
+  const isOnline = useOnlineStatus();
+  const refineBtn = getRefineButtonState(state.llmStatus, isOnline);
   const [draft, setDraft] = useState<GarmentDraft>(() => draftFromGarment(garment));
-  const { refineBtn, refreshLlmStatus } = useLlmStatus();
   const [refining, setRefining] = useState(false);
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -63,10 +55,7 @@ export function GarmentEditSheet({
     setRefineNotice(null);
     setRefining(true);
     try {
-      const res = await apiFetch<GarmentRefineResponse>(
-        `/api/v1/garments/${garment.id}/refine-ai`,
-        { method: "POST" },
-      );
+      const res = await workspace.refineGarment(garment.id);
       setLastAiStatus(res.ai_status);
       if (res.ai_status === "enhanced") {
         const { nextDraft, changed } = mergeRefinedAttributes(draft, res.attributes ?? {});
@@ -75,11 +64,8 @@ export function GarmentEditSheet({
       } else {
         setError(getRefineErrorMessage(res.ai_status));
       }
-      void refreshLlmStatus();
     } catch (err) {
-      setError(
-        err instanceof ApiError ? err.detail : "Could not refine garment attributes.",
-      );
+      setError(getErrorMessage(err, "Could not refine garment attributes."));
     } finally {
       setRefining(false);
     }
@@ -95,13 +81,10 @@ export function GarmentEditSheet({
 
     setSaving(true);
     try {
-      const updated = await apiFetch<Garment>(`/api/v1/garments/${garment.id}`, {
-        method: "PATCH",
-        body: JSON.stringify(payload),
-      });
-      onSaved(updated);
+      await workspace.updateGarment(garment.id, payload);
+      onClose();
     } catch (err) {
-      setError(err instanceof ApiError ? err.detail : "Failed to save garment changes.");
+      setError(getErrorMessage(err, "Failed to save garment changes."));
     } finally {
       setSaving(false);
     }
@@ -111,15 +94,15 @@ export function GarmentEditSheet({
     setError(null);
     setDeleting(true);
     try {
-      await apiFetch<void>(`/api/v1/garments/${garment.id}`, { method: "DELETE" });
-      onDeleted(garment.id);
+      await workspace.deleteGarment(garment.id);
+      onClose();
     } catch (err) {
-      setError(err instanceof ApiError ? err.detail : "Failed to delete garment.");
+      setError(getErrorMessage(err, "Failed to delete garment."));
       setDeleting(false);
     }
   };
 
-  const isThrottled = lastAiStatus === "throttled" || lastAiStatus === "degraded";
+  const isThrottled = isAiStatusThrottled(lastAiStatus);
 
   return (
     <div

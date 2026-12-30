@@ -1,16 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  ApiError,
-  apiFetch,
   blobUrl,
   type ConditionUISchema,
   type EmptySlotGap,
-  type Garment,
-  type GenerateOutfitsResponse,
   type GeneratedOutfit,
-  type RerollSlotResponse,
-  type SavedOutfit,
 } from "../api/client";
+import { getErrorMessage } from "../api/port";
 import { Icon } from "../components/Icon";
 import {
   CutoutWell,
@@ -19,15 +14,10 @@ import {
   formatCategoryLabel,
   formatSlotLabel,
 } from "../components/Primitives";
+import { useWorkspace } from "../workspace/WorkspaceContext";
 
 export interface StyleMeScreenProps {
-  garments: Garment[];
-  anchors: Garment[];
-  onRemoveAnchor: (id: string) => void;
-  onClearAnchors: () => void;
-  onOutfitSaved: (o: SavedOutfit) => void;
   onOpenSettings: () => void;
-  onThrottleChange?: (throttled: boolean) => void;
 }
 
 const SLOT_ORDER = [
@@ -54,22 +44,26 @@ function getObjectRecord(val: unknown): Record<string, unknown> {
     : {};
 }
 
-export function StyleMeScreen({
-  garments,
-  anchors,
-  onRemoveAnchor,
-  onClearAnchors,
-  onOutfitSaved,
-  onOpenSettings,
-  onThrottleChange,
-}: StyleMeScreenProps) {
-  const [schemas, setSchemas] = useState<ConditionUISchema[]>([]);
-  const [conditions, setConditions] = useState<Record<string, Record<string, unknown>>>({});
+function buildDefaultConditions(
+  list: ConditionUISchema[],
+): Record<string, Record<string, unknown>> {
+  const initial: Record<string, Record<string, unknown>> = {};
+  for (const item of list) {
+    initial[item.condition_id] = { ...getObjectRecord(item.default_value) };
+  }
+  return initial;
+}
+
+export function StyleMeScreen({ onOpenSettings }: StyleMeScreenProps) {
+  const { workspace, state } = useWorkspace();
+  const { garments, anchors, conditions: schemas, throttled } = state;
+  const [conditions, setConditions] = useState<
+    Record<string, Record<string, unknown>>
+  >(() => buildDefaultConditions(schemas));
   const [weatherOpen, setWeatherOpen] = useState(false);
 
   const [prompt, setPrompt] = useState("");
   const [parsingPrompt, setParsingPrompt] = useState(false);
-  const [throttled, setThrottled] = useState(false);
 
   const [outfits, setOutfits] = useState<GeneratedOutfit[]>([]);
   const [currentIdx, setCurrentIdx] = useState(0);
@@ -83,40 +77,33 @@ export function StyleMeScreen({
   const [savedFeedback, setSavedFeedback] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const initializedRef = useRef(false);
+  const initializedRef = useRef(schemas.length > 0);
 
-  const applyThrottle = useCallback(
-    (aiStatus?: string) => {
-      const next = aiStatus === "throttled" || aiStatus === "degraded";
-      setThrottled(next);
-      onThrottleChange?.(next);
-    },
-    [onThrottleChange],
-  );
-
-  // Fetch schema-driven conditions on mount
+  // Load schema-driven conditions once (cached in workspace)
   useEffect(() => {
-    let active = true;
-    void (async () => {
-      try {
-        const list = await apiFetch<ConditionUISchema[]>("/api/v1/conditions");
-        if (!active) return;
-        setSchemas(list);
-        const initial: Record<string, Record<string, unknown>> = {};
-        for (const item of list) {
-          initial[item.condition_id] = { ...getObjectRecord(item.default_value) };
-        }
-        setConditions(initial);
+    if (schemas.length > 0) {
+      if (!initializedRef.current) {
+        setConditions(buildDefaultConditions(schemas));
         initializedRef.current = true;
-      } catch (err) {
-        if (!active) return;
-        setError(err instanceof ApiError ? err.detail : "Could not load condition plugins.");
       }
-    })();
+      return;
+    }
+    let active = true;
+    void workspace
+      .ensureConditions()
+      .then((list) => {
+        if (!active) return;
+        setConditions(buildDefaultConditions(list));
+        initializedRef.current = true;
+      })
+      .catch((err) => {
+        if (!active) return;
+        setError(getErrorMessage(err, "Could not load condition plugins."));
+      });
     return () => {
       active = false;
     };
-  }, []);
+  }, [schemas, workspace]);
 
   const updateConditionField = (conditionId: string, key: string, value: unknown) => {
     setConditions((prev) => ({
@@ -135,30 +122,23 @@ export function StyleMeScreen({
       setSavedFeedback(false);
       setGenerating(true);
       try {
-        const payload = {
+        const res = await workspace.generateOutfits({
           anchor_garment_ids: anchors.map((a) => a.id),
           conditions: overrideConditions ?? conditions,
           limit: 10,
           include_ai_note: false,
-        };
-        const res = await apiFetch<GenerateOutfitsResponse>("/api/v1/outfits/generate", {
-          method: "POST",
-          body: JSON.stringify(payload),
         });
         setOutfits(res.outfits);
         setCurrentIdx(0);
         setGaps(res.closet_gaps ?? []);
         setStylistNote(res.stylist_note ?? null);
-        if (res.ai_status && res.ai_status !== "disabled") {
-          applyThrottle(res.ai_status);
-        }
       } catch (err) {
-        setError(err instanceof ApiError ? err.detail : "Could not generate outfits.");
+        setError(getErrorMessage(err, "Could not generate outfits."));
       } finally {
         setGenerating(false);
       }
     },
-    [anchors, applyThrottle, conditions, garments.length],
+    [anchors, conditions, garments.length, workspace],
   );
 
   // Auto-generate when conditions initialized or anchors/garments change
@@ -179,14 +159,7 @@ export function StyleMeScreen({
     setError(null);
     setParsingPrompt(true);
     try {
-      const res = await apiFetch<{
-        conditions: Record<string, unknown>;
-        ai_status: string;
-      }>("/api/v1/conditions/parse-prompt", {
-        method: "POST",
-        body: JSON.stringify({ prompt: trimmed }),
-      });
-      applyThrottle(res.ai_status);
+      const res = await workspace.parsePrompt(trimmed);
       const merged: Record<string, Record<string, unknown>> = { ...conditions };
       for (const [k, v] of Object.entries(res.conditions ?? {})) {
         merged[k] = {
@@ -197,7 +170,7 @@ export function StyleMeScreen({
       setConditions(merged);
       await generate(merged);
     } catch (err) {
-      setError(err instanceof ApiError ? err.detail : "Could not parse prompt.");
+      setError(getErrorMessage(err, "Could not parse prompt."));
     } finally {
       setParsingPrompt(false);
     }
@@ -229,14 +202,11 @@ export function StyleMeScreen({
       for (const [slot, garment] of Object.entries(activeOutfit.items_by_slot)) {
         currentMap[slot] = garment.id;
       }
-      const res = await apiFetch<RerollSlotResponse>("/api/v1/outfits/reroll-slot", {
-        method: "POST",
-        body: JSON.stringify({
-          current_items_by_slot: currentMap,
-          target_slot: targetSlot,
-          conditions,
-          limit: 5,
-        }),
+      const res = await workspace.rerollSlot({
+        current_items_by_slot: currentMap,
+        target_slot: targetSlot,
+        conditions,
+        limit: 5,
       });
       if (res.alternatives.length > 0) {
         const nextOutfit = res.alternatives[0];
@@ -244,7 +214,7 @@ export function StyleMeScreen({
         setSavedFeedback(false);
       }
     } catch (err) {
-      setError(err instanceof ApiError ? err.detail : "No alternate garment for that slot.");
+      setError(getErrorMessage(err, "No alternate garment for that slot."));
     } finally {
       setRerollingSlot(null);
     }
@@ -259,24 +229,20 @@ export function StyleMeScreen({
       for (const [slot, g] of Object.entries(activeOutfit.items_by_slot)) {
         garmentIdsBySlot[slot] = g.id;
       }
-      const saved = await apiFetch<SavedOutfit>("/api/v1/outfits", {
-        method: "POST",
-        body: JSON.stringify({
-          name: activeOutfit.template
-            ? `${formatEnumLabel(activeOutfit.template)} Look`
-            : "Saved Look",
-          garment_ids_by_slot: garmentIdsBySlot,
-          conditions_snapshot: conditions,
-          total_score: activeOutfit.total_score,
-          score_breakdown: activeOutfit.score_breakdown,
-          stylist_note: stylistNote,
-          is_favorite: true,
-        }),
+      await workspace.saveOutfit({
+        name: activeOutfit.template
+          ? `${formatEnumLabel(activeOutfit.template)} Look`
+          : "Saved Look",
+        garment_ids_by_slot: garmentIdsBySlot,
+        conditions_snapshot: conditions,
+        total_score: activeOutfit.total_score,
+        score_breakdown: activeOutfit.score_breakdown,
+        stylist_note: stylistNote,
+        is_favorite: true,
       });
       setSavedFeedback(true);
-      onOutfitSaved(saved);
     } catch (err) {
-      setError(err instanceof ApiError ? err.detail : "Could not save outfit.");
+      setError(getErrorMessage(err, "Could not save outfit."));
     } finally {
       setSaving(false);
     }
@@ -472,7 +438,7 @@ export function StyleMeScreen({
                 <span>Anchored: {a.name}</span>
                 <button
                   type="button"
-                  onClick={() => onRemoveAnchor(a.id)}
+                  onClick={() => workspace.removeAnchor(a.id)}
                   aria-label={`Remove anchor ${a.name}`}
                   className="flex h-9 w-9 items-center justify-center rounded-full hover:bg-light-cutout-well dark:hover:bg-dark-cutout-well"
                 >
@@ -483,7 +449,7 @@ export function StyleMeScreen({
             {anchors.length > 1 ? (
               <button
                 type="button"
-                onClick={onClearAnchors}
+                onClick={() => workspace.clearAnchors()}
                 className="min-h-[44px] px-2 text-xs font-semibold text-light-on-surface-variant underline dark:text-dark-on-surface-variant"
               >
                 Clear all

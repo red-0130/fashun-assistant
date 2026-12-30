@@ -1,19 +1,8 @@
 import { type FormEvent, useCallback, useEffect, useState } from "react";
-import {
-  ApiError,
-  apiFetch,
-  type BYOKConfig,
-  type LLMStatus,
-  type User,
-} from "../api/client";
+import { getErrorMessage } from "../api/port";
 import { Icon } from "../components/Icon";
 import { usePwaInstall } from "../utils/pwa";
-
-export interface SettingsScreenProps {
-  user: User;
-  onUserUpdated: (u: User) => void;
-  onLogout: () => void;
-}
+import { useWorkspace } from "../workspace/WorkspaceContext";
 
 function formatResetPT(isoOrRaw: string): string {
   const parsed = new Date(isoOrRaw);
@@ -31,24 +20,21 @@ function formatResetPT(isoOrRaw: string): string {
   }
 }
 
-export function SettingsScreen({
-  user,
-  onUserUpdated,
-  onLogout,
-}: SettingsScreenProps) {
+export function SettingsScreen() {
+  const { workspace, state } = useWorkspace();
+  const { user, llmStatus } = state;
   const { canPrompt, isIos, isStandalone, promptInstall } = usePwaInstall();
   const [showIosGuide, setShowIosGuide] = useState(false);
 
   // Weather & AI preferences
-  const [lat, setLat] = useState(user.default_lat != null ? String(user.default_lat) : "");
-  const [lon, setLon] = useState(user.default_lon != null ? String(user.default_lon) : "");
-  const [aiEnabled, setAiEnabled] = useState(user.ai_features_enabled);
+  const [lat, setLat] = useState(user?.default_lat != null ? String(user.default_lat) : "");
+  const [lon, setLon] = useState(user?.default_lon != null ? String(user.default_lon) : "");
+  const [aiEnabled, setAiEnabled] = useState(user?.ai_features_enabled ?? true);
   const [savingPrefs, setSavingPrefs] = useState(false);
   const [prefsMessage, setPrefsMessage] = useState<string | null>(null);
   const [prefsError, setPrefsError] = useState<string | null>(null);
 
   // Quota telemetry
-  const [llmStatus, setLlmStatus] = useState<LLMStatus | null>(null);
   const [loadingQuota, setLoadingQuota] = useState(false);
 
   // BYOK config
@@ -65,42 +51,44 @@ export function SettingsScreen({
   const [loggingOut, setLoggingOut] = useState(false);
 
   useEffect(() => {
-    setLat(user.default_lat != null ? String(user.default_lat) : "");
-    setLon(user.default_lon != null ? String(user.default_lon) : "");
-    setAiEnabled(user.ai_features_enabled);
-  }, [user.default_lat, user.default_lon, user.ai_features_enabled]);
+    setLat(user?.default_lat != null ? String(user.default_lat) : "");
+    setLon(user?.default_lon != null ? String(user.default_lon) : "");
+    setAiEnabled(user?.ai_features_enabled ?? true);
+  }, [user?.default_lat, user?.default_lon, user?.ai_features_enabled]);
 
   const fetchQuota = useCallback(async () => {
     setLoadingQuota(true);
     try {
-      const status = await apiFetch<LLMStatus>("/api/v1/settings/llm-status");
-      setLlmStatus(status);
-    } catch {
-      // Non-fatal; quota card stays compact if unreachable
+      await workspace.refreshLlmStatus();
     } finally {
       setLoadingQuota(false);
     }
-  }, []);
+  }, [workspace]);
 
   const fetchByok = useCallback(async () => {
     try {
-      const cfg = await apiFetch<BYOKConfig>("/api/v1/settings/byok");
+      const cfg = await workspace.getByok();
+      if (!cfg) {
+        setByokHasKey(false);
+        return;
+      }
       setByokEnabled(cfg.is_enabled);
       setByokBaseUrl(cfg.base_url);
       setByokModel(cfg.model_name);
       setByokVision(cfg.vision_enabled);
       setByokHasKey(cfg.has_api_key);
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 404) {
-        setByokHasKey(false);
-      }
+    } catch {
+      // Keep previous BYOK form state if fetch fails
     }
-  }, []);
+  }, [workspace]);
 
   useEffect(() => {
-    void fetchQuota();
+    if (llmStatus === null) {
+      void fetchQuota();
+    }
     void fetchByok();
-  }, [fetchQuota, fetchByok]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fetchByok, fetchQuota]);
 
   function handleUseLocation() {
     setPrefsError(null);
@@ -137,19 +125,14 @@ export function SettingsScreen({
 
     setSavingPrefs(true);
     try {
-      const updated = await apiFetch<User>("/api/v1/auth/me", {
-        method: "PATCH",
-        body: JSON.stringify({
-          default_lat: parsedLat,
-          default_lon: parsedLon,
-          ai_features_enabled: aiEnabled,
-        }),
+      await workspace.updatePreferences({
+        default_lat: parsedLat,
+        default_lon: parsedLon,
+        ai_features_enabled: aiEnabled,
       });
-      onUserUpdated(updated);
       setPrefsMessage("Preferences saved.");
-      void fetchQuota();
     } catch (err) {
-      setPrefsError(err instanceof ApiError ? err.detail : "Failed to save preferences.");
+      setPrefsError(getErrorMessage(err, "Failed to save preferences."));
     } finally {
       setSavingPrefs(false);
     }
@@ -161,18 +144,12 @@ export function SettingsScreen({
     setByokMessage(null);
     setSavingByok(true);
     try {
-      const payload: Record<string, unknown> = {
+      const cfg = await workspace.saveByok({
         is_enabled: byokEnabled,
         base_url: byokBaseUrl.trim(),
         model_name: byokModel.trim(),
         vision_enabled: byokVision,
-      };
-      if (byokApiKey.trim()) {
-        payload.api_key = byokApiKey.trim();
-      }
-      const cfg = await apiFetch<BYOKConfig>("/api/v1/settings/byok", {
-        method: "PUT",
-        body: JSON.stringify(payload),
+        api_key: byokApiKey.trim() || undefined,
       });
       setByokEnabled(cfg.is_enabled);
       setByokBaseUrl(cfg.base_url);
@@ -181,9 +158,8 @@ export function SettingsScreen({
       setByokHasKey(cfg.has_api_key);
       setByokApiKey("");
       setByokMessage("BYOK configuration saved.");
-      void fetchQuota();
     } catch (err) {
-      setByokError(err instanceof ApiError ? err.detail : "Failed to save BYOK configuration.");
+      setByokError(getErrorMessage(err, "Failed to save BYOK configuration."));
     } finally {
       setSavingByok(false);
     }
@@ -194,16 +170,15 @@ export function SettingsScreen({
     setByokMessage(null);
     setSavingByok(true);
     try {
-      await apiFetch<void>("/api/v1/settings/byok", { method: "DELETE" });
+      await workspace.clearByok();
       setByokEnabled(false);
       setByokBaseUrl("");
       setByokModel("");
       setByokApiKey("");
       setByokHasKey(false);
       setByokMessage("BYOK key cleared.");
-      void fetchQuota();
     } catch (err) {
-      setByokError(err instanceof ApiError ? err.detail : "Failed to clear BYOK key.");
+      setByokError(getErrorMessage(err, "Failed to clear BYOK key."));
     } finally {
       setSavingByok(false);
     }
@@ -212,14 +187,13 @@ export function SettingsScreen({
   async function handleSignOut() {
     setLoggingOut(true);
     try {
-      await apiFetch<void>("/api/v1/auth/logout", { method: "POST" });
-    } catch {
-      // Clear local session regardless
+      await workspace.logout();
     } finally {
       setLoggingOut(false);
-      onLogout();
     }
   }
+
+  if (!user) return null;
 
   const quotaHealthy =
     llmStatus != null &&

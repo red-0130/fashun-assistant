@@ -1,13 +1,6 @@
 import { useCallback, useState } from "react";
-import {
-  ApiError,
-  apiFetch,
-  blobUrl,
-  type BuyOrNotVerdict,
-  type Garment,
-  type StagedScan,
-  type WishlistItem,
-} from "../api/client";
+import { blobUrl, type BuyOrNotVerdict, type StagedScan } from "../api/client";
+import { getErrorMessage, isAiStatusThrottled } from "../api/port";
 import { Icon } from "../components/Icon";
 import {
   CutoutWell,
@@ -17,11 +10,10 @@ import {
   formatSlotLabel,
 } from "../components/Primitives";
 import { buildScanOverrides } from "../utils/garmentDraft";
+import { useWorkspace } from "../workspace/WorkspaceContext";
 import { ScannerSheet } from "./ScannerSheet";
 
 export interface BuyNotScreenProps {
-  onPromoted: (g: Garment) => void;
-  onWishlisted: (w: WishlistItem) => void;
   onOpenSettings: () => void;
 }
 
@@ -51,41 +43,35 @@ interface PairwiseItem {
   score: number;
 }
 
-export function BuyNotScreen({
-  onPromoted,
-  onWishlisted,
-  onOpenSettings,
-}: BuyNotScreenProps) {
+export function BuyNotScreen({ onOpenSettings }: BuyNotScreenProps) {
+  const { workspace } = useWorkspace();
   const [scan, setScan] = useState<StagedScan | null>(null);
   const [verdict, setVerdict] = useState<BuyOrNotVerdict | null>(null);
   const [evaluating, setEvaluating] = useState(false);
   const [submitting, setSubmitting] = useState<"wishlist" | "promote" | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const handleScanReady = useCallback(async (readyScan: StagedScan) => {
-    setScan(readyScan);
-    setVerdict(null);
-    setError(null);
-    setEvaluating(true);
-    try {
-      const overrides = buildScanOverrides(readyScan);
-      const res = await apiFetch<BuyOrNotVerdict>(
-        `/api/v1/buy-or-not/${readyScan.id}/evaluate`,
-        {
-          method: "POST",
-          body: JSON.stringify({
-            attribute_overrides: overrides,
-            include_ai_note: true,
-          }),
-        },
-      );
-      setVerdict(res);
-    } catch (err) {
-      setError(err instanceof ApiError ? err.detail : "Could not evaluate item.");
-    } finally {
-      setEvaluating(false);
-    }
-  }, []);
+  const handleScanReady = useCallback(
+    async (readyScan: StagedScan) => {
+      setScan(readyScan);
+      setVerdict(null);
+      setError(null);
+      setEvaluating(true);
+      try {
+        const overrides = buildScanOverrides(readyScan);
+        const res = await workspace.evaluateBuyOrNot(readyScan.id, {
+          attribute_overrides: overrides,
+          include_ai_note: true,
+        });
+        setVerdict(res);
+      } catch (err) {
+        setError(getErrorMessage(err, "Could not evaluate item."));
+      } finally {
+        setEvaluating(false);
+      }
+    },
+    [workspace],
+  );
 
   const handleSaveWishlist = async () => {
     if (!scan) return;
@@ -93,22 +79,15 @@ export function BuyNotScreen({
     setSubmitting("wishlist");
     try {
       const overrides = buildScanOverrides(scan);
-      const item = await apiFetch<WishlistItem>(
-        `/api/v1/buy-or-not/${scan.id}/wishlist`,
-        {
-          method: "POST",
-          body: JSON.stringify({
-            name: overrides.name,
-            price_cents: overrides.purchase_price_cents ?? undefined,
-            attribute_overrides: overrides,
-          }),
-        },
-      );
-      onWishlisted(item);
+      await workspace.saveScanToWishlist(scan.id, {
+        name: overrides.name,
+        price_cents: overrides.purchase_price_cents ?? undefined,
+        attribute_overrides: overrides,
+      });
       setScan(null);
       setVerdict(null);
     } catch (err) {
-      setError(err instanceof ApiError ? err.detail : "Could not save to wishlist.");
+      setError(getErrorMessage(err, "Could not save to wishlist."));
     } finally {
       setSubmitting(null);
     }
@@ -120,18 +99,11 @@ export function BuyNotScreen({
     setSubmitting("promote");
     try {
       const overrides = buildScanOverrides(scan);
-      const garment = await apiFetch<Garment>(
-        `/api/v1/buy-or-not/${scan.id}/promote`,
-        {
-          method: "POST",
-          body: JSON.stringify(overrides),
-        },
-      );
-      onPromoted(garment);
+      await workspace.promoteScanToCloset(scan.id, overrides);
       setScan(null);
       setVerdict(null);
     } catch (err) {
-      setError(err instanceof ApiError ? err.detail : "Could not promote item to closet.");
+      setError(getErrorMessage(err, "Could not promote item to closet."));
     } finally {
       setSubmitting(null);
     }
@@ -159,8 +131,7 @@ export function BuyNotScreen({
     typeof attrs.name === "string" && attrs.name.trim()
       ? attrs.name.trim()
       : formatCategoryLabel(String(attrs.category ?? "item"));
-  const isThrottled =
-    verdict?.ai_status === "throttled" || verdict?.ai_status === "degraded";
+  const isThrottled = isAiStatusThrottled(verdict?.ai_status);
   const sampleOutfits = (verdict?.sample_outfits ?? []) as unknown as SampleOutfit[];
   const pairwise = (verdict?.pairwise_compatibility ?? []) as unknown as PairwiseItem[];
 

@@ -1,12 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
+import { App } from "./App";
+import { createInMemoryBackendPort } from "./api/memoryPort";
 import {
   formatCategoryLabel,
   formatPrice,
   formatSlotLabel,
   VerdictBadge,
 } from "./components/Primitives";
-import type { Garment, LLMStatus } from "./api/client";
+import type { Garment, LLMStatus, User } from "./api/client";
 import { ClosetScreen } from "./screens/ClosetScreen";
 import { GarmentEditSheet } from "./screens/GarmentEditSheet";
 import {
@@ -16,6 +18,8 @@ import {
 } from "./utils/garmentDraft";
 import { clampCropBox } from "./utils/image";
 import { isIosBrowser, isStandaloneDisplay } from "./utils/pwa";
+import { createWardrobeWorkspace } from "./workspace/wardrobeWorkspace";
+import { WorkspaceProvider } from "./workspace/WorkspaceContext";
 
 describe("clampCropBox", () => {
   test("clamps out-of-range coordinates and enforces minimum size", () => {
@@ -307,18 +311,13 @@ describe("Garment edit and delete-move", () => {
   });
 
   test("ClosetScreen renders Edit button and hides Archive/delete on browse cards", () => {
+    const workspace = createWardrobeWorkspace(createInMemoryBackendPort(), {
+      garments: [sampleGarment],
+    });
     const html = renderToStaticMarkup(
-      <ClosetScreen
-        garments={[sampleGarment]}
-        outfits={[]}
-        wishlist={[]}
-        onGarmentUpdated={() => {}}
-        onGarmentArchived={() => {}}
-        onOutfitDeleted={() => {}}
-        onWishlistDeleted={() => {}}
-        onStyleWith={() => {}}
-        onOpenScan={() => {}}
-      />,
+      <WorkspaceProvider workspace={workspace}>
+        <ClosetScreen onOpenScan={() => {}} onOpenStyleMe={() => {}} />
+      </WorkspaceProvider>,
     );
     expect(html).toContain('aria-label="Edit Navy Knit"');
     expect(html).not.toContain('aria-label="Archive Navy Knit"');
@@ -326,13 +325,13 @@ describe("Garment edit and delete-move", () => {
   });
 
   test("GarmentEditSheet renders editable fields, Save Changes, and Delete from Closet", () => {
+    const workspace = createWardrobeWorkspace(createInMemoryBackendPort(), {
+      garments: [sampleGarment],
+    });
     const html = renderToStaticMarkup(
-      <GarmentEditSheet
-        garment={sampleGarment}
-        onClose={() => {}}
-        onSaved={() => {}}
-        onDeleted={() => {}}
-      />,
+      <WorkspaceProvider workspace={workspace}>
+        <GarmentEditSheet garment={sampleGarment} onClose={() => {}} />
+      </WorkspaceProvider>,
     );
     expect(html).toContain('aria-label="Edit Navy Knit"');
     expect(html).toContain("Save Changes");
@@ -341,5 +340,23 @@ describe("Garment edit and delete-move", () => {
     expect(html).toContain("Weather Traits");
     expect(html).toContain("Navy Knit");
     expect(html).toContain("Northloom");
+  });
+
+  test("App mounts StyleMeScreen only once on style-me tab", () => {
+    const user: User = {
+      id: "u-1",
+      email: "alex@example.com",
+      display_name: "Alex Morgan",
+      default_lat: null,
+      default_lon: null,
+      ai_features_enabled: true,
+    };
+    const workspace = createWardrobeWorkspace(
+      createInMemoryBackendPort({ user, garments: [sampleGarment] }),
+      { user, booting: false, garments: [sampleGarment] },
+    );
+    const html = renderToStaticMarkup(<App workspace={workspace} initialTab="style-me" />);
+    const styleMeHeadings = html.match(/>Style Me<\/h1>/g) ?? [];
+    expect(styleMeHeadings).toHaveLength(1);
   });
 });

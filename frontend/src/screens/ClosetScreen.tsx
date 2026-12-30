@@ -1,13 +1,6 @@
 import { useMemo, useState } from "react";
-import {
-  ApiError,
-  apiFetch,
-  blobUrl,
-  BODY_SLOTS,
-  type Garment,
-  type SavedOutfit,
-  type WishlistItem,
-} from "../api/client";
+import { blobUrl, BODY_SLOTS, type Garment } from "../api/client";
+import { getErrorMessage } from "../api/port";
 import { Icon } from "../components/Icon";
 import {
   CutoutWell,
@@ -17,35 +10,24 @@ import {
   SwatchPill,
   VerdictBadge,
 } from "../components/Primitives";
+import { useWorkspace } from "../workspace/WorkspaceContext";
 import { GarmentEditSheet } from "./GarmentEditSheet";
 
 type SubTab = "closet" | "lookbook" | "wishlist";
 
 export interface ClosetScreenProps {
-  garments: Garment[];
-  outfits: SavedOutfit[];
-  wishlist: WishlistItem[];
-  onGarmentUpdated: (g: Garment) => void;
-  onGarmentArchived: (id: string) => void;
-  onOutfitDeleted: (id: string) => void;
-  onWishlistDeleted: (id: string) => void;
-  onStyleWith: (g: Garment) => void;
   onOpenScan: () => void;
+  onOpenStyleMe: () => void;
   compact?: boolean;
 }
 
 export function ClosetScreen({
-  garments,
-  outfits,
-  wishlist,
-  onGarmentUpdated,
-  onGarmentArchived,
-  onOutfitDeleted,
-  onWishlistDeleted,
-  onStyleWith,
   onOpenScan,
+  onOpenStyleMe,
   compact = false,
 }: ClosetScreenProps) {
+  const { workspace, state } = useWorkspace();
+  const { garments, outfits, wishlist } = state;
   const [subTab, setSubTab] = useState<SubTab>("closet");
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -75,13 +57,9 @@ export function ClosetScreen({
     setError(null);
     setBusyId(garment.id);
     try {
-      const updated = await apiFetch<Garment>(`/api/v1/garments/${garment.id}`, {
-        method: "PATCH",
-        body: JSON.stringify({ is_available: !garment.is_available }),
-      });
-      onGarmentUpdated(updated);
+      await workspace.toggleGarmentAvailable(garment);
     } catch (err) {
-      setError(err instanceof ApiError ? err.detail : "Failed to update garment status.");
+      setError(getErrorMessage(err, "Failed to update garment status."));
     } finally {
       setBusyId(null);
     }
@@ -91,11 +69,10 @@ export function ClosetScreen({
     setError(null);
     setBusyId(id);
     try {
-      await apiFetch<void>(`/api/v1/outfits/${id}`, { method: "DELETE" });
+      await workspace.deleteOutfit(id);
       setConfirmOutfitDeleteId(null);
-      onOutfitDeleted(id);
     } catch (err) {
-      setError(err instanceof ApiError ? err.detail : "Failed to delete outfit.");
+      setError(getErrorMessage(err, "Failed to delete outfit."));
     } finally {
       setBusyId(null);
     }
@@ -105,11 +82,10 @@ export function ClosetScreen({
     setError(null);
     setBusyId(id);
     try {
-      await apiFetch<void>(`/api/v1/wishlist/${id}`, { method: "DELETE" });
+      await workspace.deleteWishlistItem(id);
       setConfirmWishlistDeleteId(null);
-      onWishlistDeleted(id);
     } catch (err) {
-      setError(err instanceof ApiError ? err.detail : "Failed to remove wishlist item.");
+      setError(getErrorMessage(err, "Failed to remove wishlist item."));
     } finally {
       setBusyId(null);
     }
@@ -322,7 +298,10 @@ export function ClosetScreen({
                         <div className="flex items-center gap-1.5">
                           <button
                             type="button"
-                            onClick={() => onStyleWith(g)}
+                            onClick={() => {
+                              workspace.addAnchor(g);
+                              onOpenStyleMe();
+                            }}
                             className="flex min-h-[36px] flex-1 items-center justify-center gap-1 rounded-lg border border-light-outline bg-light-background px-2 text-xs font-medium text-light-on-background transition-colors hover:bg-light-cutout-well dark:border-dark-outline dark:bg-dark-background dark:text-dark-on-background dark:hover:bg-dark-cutout-well"
                           >
                             <Icon name="auto_awesome" className="h-3.5 w-3.5" />
@@ -591,14 +570,6 @@ export function ClosetScreen({
         <GarmentEditSheet
           garment={editingGarment}
           onClose={() => setEditingGarment(null)}
-          onSaved={(updated) => {
-            onGarmentUpdated(updated);
-            setEditingGarment(null);
-          }}
-          onDeleted={(id) => {
-            onGarmentArchived(id);
-            setEditingGarment(null);
-          }}
         />
       )}
     </section>

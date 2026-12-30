@@ -1,14 +1,11 @@
 import { type FormEvent, useState } from "react";
-import { ApiError, apiFetch, type User } from "../api/client";
+import { getErrorMessage } from "../api/port";
+import { useWorkspace } from "../workspace/WorkspaceContext";
 
 type AuthMode = "login" | "register";
 
-interface AuthResponse {
-  user: User;
-  access_token: string;
-}
-
-export function AuthScreen({ onAuth }: { onAuth: (user: User) => void }) {
+export function AuthScreen() {
+  const { workspace } = useWorkspace();
   const [mode, setMode] = useState<AuthMode>("login");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -21,27 +18,17 @@ export function AuthScreen({ onAuth }: { onAuth: (user: User) => void }) {
     setError(null);
     setSubmitting(true);
     try {
-      const endpoint =
-        mode === "login" ? "/api/v1/auth/login" : "/api/v1/auth/register";
-      const body =
-        mode === "login"
-          ? { email: email.trim(), password }
-          : {
-              email: email.trim(),
-              password,
-              display_name: displayName.trim(),
-            };
-      const res = await apiFetch<AuthResponse>(endpoint, {
-        method: "POST",
-        body: JSON.stringify(body),
-      });
-      onAuth(res.user);
-    } catch (err) {
-      if (err instanceof ApiError) {
-        setError(err.detail);
+      if (mode === "login") {
+        await workspace.login({ email: email.trim(), password });
       } else {
-        setError("Something went wrong. Please try again.");
+        await workspace.register({
+          email: email.trim(),
+          password,
+          display_name: displayName.trim(),
+        });
       }
+    } catch (err) {
+      setError(getErrorMessage(err, "Something went wrong. Please try again."));
     } finally {
       setSubmitting(false);
     }

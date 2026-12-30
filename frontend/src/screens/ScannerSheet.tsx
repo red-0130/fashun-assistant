@@ -1,12 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { blobUrl, type CropBox, type Garment, type StagedScan } from "../api/client";
 import {
-  ApiError,
-  apiFetch,
-  blobUrl,
-  type CropBox,
-  type Garment,
-  type StagedScan,
-} from "../api/client";
+  getErrorMessage,
+  isAiStatusThrottled,
+  isUrlFetchBlockedError,
+} from "../api/port";
 import {
   GarmentAttributeFields,
   GarmentRefineStatusBar,
@@ -18,13 +16,15 @@ import {
   buildRefineNotice,
   createEmptyGarmentDraft,
   draftFromScan,
+  getRefineButtonState,
   getRefineErrorMessage,
   mergeRefinedAttributes,
-  useLlmStatus,
   type GarmentDraft,
   type RefineNotice,
 } from "../utils/garmentDraft";
 import { clampCropBox, normalizeImageForUpload } from "../utils/image";
+import { useOnlineStatus } from "../utils/pwa";
+import { useWorkspace } from "../workspace/WorkspaceContext";
 
 export interface ScannerSheetProps {
   mode: "closet_draft" | "buy_or_not";
@@ -54,7 +54,9 @@ export function ScannerSheet({
   const [error, setError] = useState<string | null>(null);
   const [refineNotice, setRefineNotice] = useState<RefineNotice | null>(null);
   const [urlBlocked, setUrlBlocked] = useState(false);
-  const { refineBtn, refreshLlmStatus } = useLlmStatus();
+  const { workspace, state } = useWorkspace();
+  const isOnline = useOnlineStatus();
+  const refineBtn = getRefineButtonState(state.llmStatus, isOnline);
 
   // Ingest controls
   const [urlInput, setUrlInput] = useState("");
@@ -117,32 +119,21 @@ export function ScannerSheet({
       setUploading(true);
       try {
         const normalized = await normalizeImageForUpload(file);
-        const ext =
-          normalized.type === "image/png"
-            ? "png"
-            : normalized.type === "image/webp"
-              ? "webp"
-              : "jpg";
-        const form = new FormData();
-        form.append("file", normalized, `scan.${ext}`);
-        form.append("mode", mode);
-        form.append("source_type", sourceType);
-        const created = await apiFetch<StagedScan>("/api/v1/scans", {
-          method: "POST",
-          body: form,
+        const created = await workspace.createScanFromFile({
+          file: normalized,
+          mode,
+          sourceType,
         });
         applyScanResult(created);
       } catch (err) {
-        if (err instanceof ApiError) {
-          setError(err.detail);
-        } else {
-          setError("Could not process image. Try a JPEG or PNG screenshot.");
-        }
+        setError(
+          getErrorMessage(err, "Could not process image. Try a JPEG or PNG screenshot."),
+        );
       } finally {
         setUploading(false);
       }
     },
-    [applyScanResult, mode, stopLiveCamera],
+    [applyScanResult, mode, stopLiveCamera, workspace],
   );
 
   const handleFetchUrl = useCallback(
@@ -156,29 +147,23 @@ export function ScannerSheet({
       setUrlBlocked(false);
       setUploading(true);
       try {
-        const form = new FormData();
-        form.append("source_url", trimmed);
-        form.append("mode", mode);
-        form.append("source_type", "url");
-        const created = await apiFetch<StagedScan>("/api/v1/scans", {
-          method: "POST",
-          body: form,
+        const created = await workspace.createScanFromUrl({
+          sourceUrl: trimmed,
+          mode,
         });
         applyScanResult(created);
       } catch (err) {
-        if (err instanceof ApiError && (err.code === "URL_FETCH_BLOCKED" || err.status === 422)) {
+        if (isUrlFetchBlockedError(err)) {
           setUrlBlocked(true);
           setError(null);
-        } else if (err instanceof ApiError) {
-          setError(err.detail);
         } else {
-          setError("Failed to fetch product URL.");
+          setError(getErrorMessage(err, "Failed to fetch product URL."));
         }
       } finally {
         setUploading(false);
       }
     },
-    [applyScanResult, mode, stopLiveCamera, urlInput],
+    [applyScanResult, mode, stopLiveCamera, urlInput, workspace],
   );
 
   // Global clipboard paste while ingest view is active
@@ -304,13 +289,10 @@ export function ScannerSheet({
     setRefineNotice(null);
     setCropping(true);
     try {
-      const updated = await apiFetch<StagedScan>(`/api/v1/scans/${scan.id}/crop`, {
-        method: "PATCH",
-        body: JSON.stringify({ crop_box: clampCropBox(cropBox) }),
-      });
+      const updated = await workspace.cropScan(scan.id, clampCropBox(cropBox));
       applyScanResult(updated);
     } catch (err) {
-      setError(err instanceof ApiError ? err.detail : "Failed to apply crop.");
+      setError(getErrorMessage(err, "Failed to apply crop."));
     } finally {
       setCropping(false);
     }
@@ -322,9 +304,7 @@ export function ScannerSheet({
     setRefineNotice(null);
     setRefining(true);
     try {
-      const updated = await apiFetch<StagedScan>(`/api/v1/scans/${scan.id}/refine-ai`, {
-        method: "POST",
-      });
+      const updated = await workspace.refineScan(scan.id);
       setScan(updated);
       if (updated.ai_status === "enhanced") {
         const { nextDraft, changed } = mergeRefinedAttributes(
@@ -337,9 +317,8 @@ export function ScannerSheet({
       } else {
         setError(getRefineErrorMessage(updated.ai_status));
       }
-      void refreshLlmStatus();
     } catch (err) {
-      setError(err instanceof ApiError ? err.detail : "Could not refine scan attributes.");
+      setError(getErrorMessage(err, "Could not refine scan attributes."));
     } finally {
       setRefining(false);
     }
@@ -367,13 +346,10 @@ export function ScannerSheet({
 
     setSubmitting(true);
     try {
-      const committed = await apiFetch<Garment>(`/api/v1/scans/${scan.id}/commit`, {
-        method: "POST",
-        body: JSON.stringify(payload),
-      });
+      const committed = await workspace.commitScan(scan.id, payload);
       onCommitted?.(committed);
     } catch (err) {
-      setError(err instanceof ApiError ? err.detail : "Could not save garment to closet.");
+      setError(getErrorMessage(err, "Could not save garment to closet."));
     } finally {
       setSubmitting(false);
     }
@@ -389,7 +365,7 @@ export function ScannerSheet({
     setCropBox(DEFAULT_CROP);
   };
 
-  const isThrottled = scan?.ai_status === "throttled" || scan?.ai_status === "degraded";
+  const isThrottled = isAiStatusThrottled(scan?.ai_status);
 
   return (
     <div className="flex min-h-full flex-col bg-light-background text-light-on-background dark:bg-dark-background dark:text-dark-on-background">
