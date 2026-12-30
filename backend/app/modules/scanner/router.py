@@ -4,17 +4,20 @@ from datetime import datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile
-from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.config import Settings
 from app.core.garment import GarmentAttributesIn, GarmentOut
 from app.core.storage import StorageBackend
 from app.db.models import StagedScan, User
 from app.db.session import get_session
 from app.llm import LLMService
-from app.modules.auth.deps import get_current_user, get_llm_service, get_settings, get_storage
+from app.modules.auth.deps import (
+    get_current_user,
+    get_llm_service,
+    get_storage,
+    get_vision_runtime,
+)
 from app.modules.scanner.service import (
     ScanMode,
     SourceType,
@@ -25,7 +28,7 @@ from app.modules.scanner.service import (
     recrop_staged_scan,
     refine_staged_scan_ai,
 )
-from app.vision.ingest import MAX_UPLOAD_BYTES, IngestError
+from app.vision import MAX_UPLOAD_BYTES, VisionRuntime
 
 router = APIRouter(tags=["scanner"])
 
@@ -62,10 +65,6 @@ class StagedScanOut(BaseModel):
     model_config = {"from_attributes": True}
 
 
-def _ingest_error_response(exc: IngestError) -> JSONResponse:
-    return JSONResponse(status_code=422, content={"detail": exc.detail, "code": exc.code})
-
-
 def _to_scan_out(scan: StagedScan, ai_status: str = "disabled") -> StagedScanOut:
     return StagedScanOut.model_validate(scan).model_copy(update={"ai_status": ai_status})
 
@@ -80,9 +79,9 @@ async def create_scan(
     current_user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_session),
     storage: StorageBackend = Depends(get_storage),
-    settings: Settings = Depends(get_settings),
+    vision: VisionRuntime = Depends(get_vision_runtime),
     llm: LLMService = Depends(get_llm_service),
-) -> StagedScanOut | JSONResponse:
+) -> StagedScanOut:
     crop_dict: dict[str, float] | None = None
     if crop_box is not None and crop_box.strip():
         try:
@@ -92,21 +91,18 @@ async def create_scan(
         crop_dict = parsed.model_dump()
 
     raw_bytes = await file.read(MAX_UPLOAD_BYTES + 1) if file is not None else None
-    try:
-        scan, ai_status = await create_staged_scan(
-            session,
-            storage,
-            settings,
-            llm,
-            current_user,
-            raw_bytes=raw_bytes,
-            source_url=source_url,
-            mode=mode,
-            source_type=source_type,
-            crop_box=crop_dict,
-        )
-    except IngestError as exc:
-        return _ingest_error_response(exc)
+    scan, ai_status = await create_staged_scan(
+        session,
+        storage,
+        vision,
+        llm,
+        current_user,
+        raw_bytes=raw_bytes,
+        source_url=source_url,
+        mode=mode,
+        source_type=source_type,
+        crop_box=crop_dict,
+    )
     return _to_scan_out(scan, ai_status=ai_status)
 
 
@@ -138,16 +134,13 @@ async def patch_scan_crop(
     current_user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_session),
     storage: StorageBackend = Depends(get_storage),
-    settings: Settings = Depends(get_settings),
+    vision: VisionRuntime = Depends(get_vision_runtime),
     llm: LLMService = Depends(get_llm_service),
-) -> StagedScanOut | JSONResponse:
+) -> StagedScanOut:
     crop_dict = payload.crop_box.model_dump() if payload.crop_box is not None else None
-    try:
-        scan, ai_status = await recrop_staged_scan(
-            session, storage, settings, llm, current_user, scan_id, crop_box=crop_dict
-        )
-    except IngestError as exc:
-        return _ingest_error_response(exc)
+    scan, ai_status = await recrop_staged_scan(
+        session, storage, vision, llm, current_user, scan_id, crop_box=crop_dict
+    )
     return _to_scan_out(scan, ai_status=ai_status)
 
 

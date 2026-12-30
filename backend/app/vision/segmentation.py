@@ -1,9 +1,8 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from io import BytesIO
-import os
-import threading
 from typing import Any
 
 import numpy as np
@@ -27,10 +26,6 @@ _CLASS_TO_SLOTS: dict[int, tuple[set[str], str | None]] = {
     17: ({"accessory"}, None),
 }
 
-_CACHE_LOCK = threading.Lock()
-_SEG_CACHE: dict[tuple[str, int, str], Any] = {}
-
-
 @dataclass
 class SegmentationResult:
     mask: np.ndarray  # float32 (H, W) in [0, 1]
@@ -38,28 +33,6 @@ class SegmentationResult:
     category_hint: str | None
     mask_quality: float
     seg_source: str
-
-
-def _load_session(models_dir: str, vision_threads: int, filename: str) -> Any | None:
-    path = os.path.join(models_dir, filename)
-    if not os.path.isfile(path):
-        return None
-
-    key = (os.path.abspath(models_dir), int(vision_threads), filename)
-    with _CACHE_LOCK:
-        cached = _SEG_CACHE.get(key)
-        if cached is not None:
-            return cached
-
-        import onnxruntime as ort
-
-        opts = ort.SessionOptions()
-        opts.intra_op_num_threads = max(1, int(vision_threads))
-        session = ort.InferenceSession(
-            path, sess_options=opts, providers=["CPUExecutionProvider"]
-        )
-        _SEG_CACHE[key] = session
-        return session
 
 
 def _center_weight(mask_bool: np.ndarray) -> float:
@@ -220,19 +193,17 @@ def _run_fixture(img: Image.Image) -> SegmentationResult:
 def segment_garment(
     img: Image.Image,
     *,
-    models_dir: str,
-    vision_backend: str,
-    vision_threads: int,
+    load_session: Callable[[str], Any | None] | None = None,
 ) -> SegmentationResult:
     """Segment garment via SegFormer -> U2-Net-P -> deterministic fixture fallback."""
-    if vision_backend != "fixture":
-        segformer = _load_session(models_dir, vision_threads, "segformer_b2_clothes.onnx")
+    if load_session is not None:
+        segformer = load_session("segformer_b2_clothes.onnx")
         if segformer is not None:
             res = _run_segformer(img, segformer)
             if res is not None:
                 return res
 
-        u2net = _load_session(models_dir, vision_threads, "u2netp.onnx")
+        u2net = load_session("u2netp.onnx")
         if u2net is not None:
             res = _run_u2netp(img, u2net)
             if res is not None:

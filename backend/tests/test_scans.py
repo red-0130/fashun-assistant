@@ -321,6 +321,14 @@ async def test_expired_scan_returns_404_and_invalid_inputs(
             headers=csrf,
         )
     ).status_code == 422
+    # Unsupported media type mapped via app-level IngestError handler
+    bad_media = await client.post(
+        "/api/v1/scans",
+        files={"file": ("bad.bin", b"MZ\x90\x00not-an-image", "application/octet-stream")},
+        headers=csrf,
+    )
+    assert bad_media.status_code == 422
+    assert bad_media.json()["code"] == "UNSUPPORTED_MEDIA_TYPE"
 
     # Valid upload, then force expiry
     resp = await client.post(

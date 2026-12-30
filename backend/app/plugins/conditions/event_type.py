@@ -1,9 +1,11 @@
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from app.plugins.protocols import ConditionUISchema, SlotSchedulePolicy
-from app.vision.fashion_clip import encode_text_context
+
+if TYPE_CHECKING:
+    from app.vision import VisionRuntime
 
 _EVENT_SPECS: dict[str, dict[str, Any]] = {
     "casual": {
@@ -126,9 +128,8 @@ class EventTypeCondition:
     condition_id = "event_type"
     priority = 30
 
-    def __init__(self, models_dir: str = "./data/models", vision_backend: str = "auto") -> None:
-        self.models_dir = models_dir
-        self.vision_backend = vision_backend
+    def __init__(self, vision: VisionRuntime) -> None:
+        self._vision = vision
 
     def ui_schema(self) -> ConditionUISchema:
         return ConditionUISchema(
@@ -184,9 +185,5 @@ class EventTypeCondition:
             "event": event,
             "target_formality": float(spec["target_f"]),
             "max_formality_spread": float(spec["max_spread"]),
-            "context_clip_vector": encode_text_context(
-                spec["prompt"],
-                models_dir=self.models_dir,
-                vision_backend=self.vision_backend,
-            ),
+            "context_clip_vector": self._vision.encode_text_context(spec["prompt"]),
         }

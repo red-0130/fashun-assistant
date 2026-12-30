@@ -1,8 +1,6 @@
 from __future__ import annotations
 
 import hashlib
-import os
-import threading
 from typing import Any
 
 import numpy as np
@@ -89,10 +87,7 @@ _CLIP_STD = np.array([0.26862954, 0.26130258, 0.27577711], dtype=np.float32)
 _CANVAS_BG = (242, 242, 242)  # #F2F2F2
 _TAU = 0.01
 
-_CACHE_LOCK = threading.Lock()
-_CLIP_CACHE: dict[tuple[str, int], tuple[Any, dict[str, np.ndarray]]] = {}
-_TEXT_SESSION_CACHE: dict[str, tuple[Any, Any]] = {}
-_TEXT_EMB_CACHE: dict[tuple[str, str, str], np.ndarray] = {}
+
 
 
 def _softmax(logits: np.ndarray, tau: float = _TAU) -> np.ndarray:
@@ -130,36 +125,14 @@ def _letterbox_clip_image(rgba: Image.Image, size: int = 224) -> np.ndarray:
     return np.transpose(arr, (2, 0, 1))[None, ...].astype(np.float32)
 
 
-def _load_clip_artifacts(
-    models_dir: str, vision_threads: int
-) -> tuple[Any, dict[str, np.ndarray]] | None:
-    vision_path = os.path.join(models_dir, "fashionclip_vision.onnx")
-    banks_path = os.path.join(models_dir, "prompt_banks.npz")
-    if not (os.path.isfile(vision_path) and os.path.isfile(banks_path)):
-        return None
-
-    key = (os.path.abspath(models_dir), int(vision_threads))
-    with _CACHE_LOCK:
-        cached = _CLIP_CACHE.get(key)
-        if cached is not None:
-            return cached
-
-        import onnxruntime as ort
-
-        opts = ort.SessionOptions()
-        opts.intra_op_num_threads = max(1, int(vision_threads))
-        session = ort.InferenceSession(
-            vision_path, sess_options=opts, providers=["CPUExecutionProvider"]
-        )
-        with np.load(banks_path, allow_pickle=False) as data:
-            banks = {
-                "category_labels": np.asarray(data["category_labels"]),
-                "category_embs": np.asarray(data["category_embs"], dtype=np.float32),
-                "pattern_labels": np.asarray(data["pattern_labels"]),
-                "pattern_embs": np.asarray(data["pattern_embs"], dtype=np.float32),
-            }
-        _CLIP_CACHE[key] = (session, banks)
-        return _CLIP_CACHE[key]
+def load_prompt_banks(banks_path: str) -> dict[str, np.ndarray]:
+    with np.load(banks_path, allow_pickle=False) as data:
+        return {
+            "category_labels": np.asarray(data["category_labels"]),
+            "category_embs": np.asarray(data["category_embs"], dtype=np.float32),
+            "pattern_labels": np.asarray(data["pattern_labels"]),
+            "pattern_embs": np.asarray(data["pattern_embs"], dtype=np.float32),
+        }
 
 
 def _fixture_embedding(cutout_webp: bytes) -> np.ndarray:
@@ -216,58 +189,54 @@ def classify_garment(
     category_hint: str | None,
     pattern_hint: str,
     pattern_boost: dict[str, float],
-    models_dir: str,
-    vision_backend: str,
-    vision_threads: int,
+    clip_session: Any | None = None,
+    prompt_banks: dict[str, np.ndarray] | None = None,
 ) -> tuple[np.ndarray, dict[str, Any], float]:
     """Classify RGBA cutout via FashionCLIP ONNX or deterministic fixture fallback."""
-    if vision_backend != "fixture":
-        loaded = _load_clip_artifacts(models_dir, vision_threads)
-        if loaded is not None:
-            session, banks = loaded
-            inp = _letterbox_clip_image(rgba, size=224)
-            input_name = session.get_inputs()[0].name
-            outputs = session.run(None, {input_name: inp})
-            raw_emb = outputs[0]
-            emb = _l2_normalize(raw_emb)
+    if clip_session is not None and prompt_banks is not None:
+        inp = _letterbox_clip_image(rgba, size=224)
+        input_name = clip_session.get_inputs()[0].name
+        outputs = clip_session.run(None, {input_name: inp})
+        raw_emb = outputs[0]
+        emb = _l2_normalize(raw_emb)
 
-            cat_labels = [str(x) for x in banks["category_labels"].tolist()]
-            cat_embs = banks["category_embs"]
-            cat_scores = cat_embs @ emb
+        cat_labels = [str(x) for x in prompt_banks["category_labels"].tolist()]
+        cat_embs = prompt_banks["category_embs"]
+        cat_scores = cat_embs @ emb
 
+        valid_indices = [
+            i
+            for i, lbl in enumerate(cat_labels)
+            if lbl in CATEGORY_TO_SLOT
+            and (not allowed_slots or CATEGORY_TO_SLOT[lbl] in allowed_slots)
+        ]
+        if not valid_indices:
             valid_indices = [
-                i
-                for i, lbl in enumerate(cat_labels)
-                if lbl in CATEGORY_TO_SLOT
-                and (not allowed_slots or CATEGORY_TO_SLOT[lbl] in allowed_slots)
+                i for i, lbl in enumerate(cat_labels) if lbl in CATEGORY_TO_SLOT
             ]
-            if not valid_indices:
-                valid_indices = [
-                    i for i, lbl in enumerate(cat_labels) if lbl in CATEGORY_TO_SLOT
-                ]
 
-            if category_hint and category_hint in cat_labels:
-                hint_idx = cat_labels.index(category_hint)
-                if hint_idx in valid_indices:
-                    cat_scores = cat_scores.copy()
-                    cat_scores[hint_idx] += 0.08
+        if category_hint and category_hint in cat_labels:
+            hint_idx = cat_labels.index(category_hint)
+            if hint_idx in valid_indices:
+                cat_scores = cat_scores.copy()
+                cat_scores[hint_idx] += 0.08
 
-            sub_scores = cat_scores[valid_indices]
-            sub_probs = _softmax(sub_scores, tau=_TAU)
-            best_pos = int(np.argmax(sub_probs))
-            best_cat = cat_labels[valid_indices[best_pos]]
-            p_top1 = float(sub_probs[best_pos])
+        sub_scores = cat_scores[valid_indices]
+        sub_probs = _softmax(sub_scores, tau=_TAU)
+        best_pos = int(np.argmax(sub_probs))
+        best_cat = cat_labels[valid_indices[best_pos]]
+        p_top1 = float(sub_probs[best_pos])
 
-            pat_labels = [str(x) for x in banks["pattern_labels"].tolist()]
-            pat_embs = banks["pattern_embs"]
-            pat_scores = (pat_embs @ emb).copy()
-            for i, lbl in enumerate(pat_labels):
-                if lbl in pattern_boost:
-                    pat_scores[i] += float(pattern_boost[lbl])
-            pat_probs = _softmax(pat_scores, tau=_TAU)
-            best_pat = pat_labels[int(np.argmax(pat_probs))]
+        pat_labels = [str(x) for x in prompt_banks["pattern_labels"].tolist()]
+        pat_embs = prompt_banks["pattern_embs"]
+        pat_scores = (pat_embs @ emb).copy()
+        for i, lbl in enumerate(pat_labels):
+            if lbl in pattern_boost:
+                pat_scores[i] += float(pattern_boost[lbl])
+        pat_probs = _softmax(pat_scores, tau=_TAU)
+        best_pat = pat_labels[int(np.argmax(pat_probs))]
 
-            return emb, _build_attrs(best_cat, best_pat, "fashionclip_onnx"), p_top1
+        return emb, _build_attrs(best_cat, best_pat, "fashionclip_onnx"), p_top1
 
     emb = _fixture_embedding(cutout_webp)
     category = _pick_fixture_category(allowed_slots, category_hint)
@@ -282,59 +251,28 @@ def _fixture_text_embedding(text: str) -> np.ndarray:
     return _l2_normalize(rng.standard_normal(512).astype(np.float32))
 
 
-def _load_text_artifacts(models_dir: str) -> tuple[Any, Any] | None:
-    text_path = os.path.join(models_dir, "fashionclip_text.onnx")
-    tok_path = os.path.join(models_dir, "tokenizer.json")
-    if not (os.path.isfile(text_path) and os.path.isfile(tok_path)):
-        return None
-    key = os.path.abspath(models_dir)
-    cached = _TEXT_SESSION_CACHE.get(key)
-    if cached is not None:
-        return cached
-    import onnxruntime as ort
-    from tokenizers import Tokenizer
-
-    session = ort.InferenceSession(text_path, providers=["CPUExecutionProvider"])
-    tokenizer = Tokenizer.from_file(tok_path)
-    tokenizer.enable_truncation(max_length=77)
-    tokenizer.enable_padding(length=77, pad_id=0)
-    _TEXT_SESSION_CACHE[key] = (session, tokenizer)
-    return _TEXT_SESSION_CACHE[key]
-
-
-def encode_text_context(
-    text: str, *, models_dir: str, vision_backend: str
+def encode_text_embedding(
+    text: str,
+    *,
+    text_session: Any | None = None,
+    tokenizer: Any | None = None,
 ) -> np.ndarray:
-    """Return cached L2-normalized 512-d float32 embedding for a text context."""
-    cache_key = (os.path.abspath(models_dir), vision_backend, text)
-    with _CACHE_LOCK:
-        cached = _TEXT_EMB_CACHE.get(cache_key)
-        if cached is not None:
-            return cached
+    """Encode text context to an L2-normalized 512-d float32 embedding."""
+    if text_session is not None and tokenizer is not None:
+        encoded = tokenizer.encode(text)
+        input_ids = np.asarray([encoded.ids], dtype=np.int64)
+        feed: dict[str, Any] = {}
+        input_names = {inp.name for inp in text_session.get_inputs()}
+        if "input_ids" in input_names:
+            feed["input_ids"] = input_ids
+        else:
+            first = text_session.get_inputs()[0].name
+            feed[first] = input_ids
+        if "attention_mask" in input_names:
+            feed["attention_mask"] = np.asarray(
+                [encoded.attention_mask], dtype=np.int64
+            )
+        raw = text_session.run(None, feed)[0]
+        return _l2_normalize(raw)
 
-        vec: np.ndarray | None = None
-        if vision_backend != "fixture":
-            loaded = _load_text_artifacts(models_dir)
-            if loaded is not None:
-                session, tokenizer = loaded
-                encoded = tokenizer.encode(text)
-                input_ids = np.asarray([encoded.ids], dtype=np.int64)
-                feed: dict[str, Any] = {}
-                input_names = {inp.name for inp in session.get_inputs()}
-                if "input_ids" in input_names:
-                    feed["input_ids"] = input_ids
-                else:
-                    first = session.get_inputs()[0].name
-                    feed[first] = input_ids
-                if "attention_mask" in input_names:
-                    feed["attention_mask"] = np.asarray(
-                        [encoded.attention_mask], dtype=np.int64
-                    )
-                raw = session.run(None, feed)[0]
-                vec = _l2_normalize(raw)
-
-        if vec is None:
-            vec = _fixture_text_embedding(text)
-        vec.setflags(write=False)
-        _TEXT_EMB_CACHE[cache_key] = vec
-        return vec
+    return _fixture_text_embedding(text)

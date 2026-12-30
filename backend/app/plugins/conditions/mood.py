@@ -1,9 +1,11 @@
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from app.plugins.protocols import ConditionUISchema, SlotSchedulePolicy
-from app.vision.fashion_clip import encode_text_context
+
+if TYPE_CHECKING:
+    from app.vision import VisionRuntime
 
 _MOOD_SPECS: dict[str, dict[str, Any]] = {
     "minimalist": {
@@ -55,9 +57,8 @@ class MoodCondition:
     condition_id = "mood"
     priority = 40
 
-    def __init__(self, models_dir: str = "./data/models", vision_backend: str = "auto") -> None:
-        self.models_dir = models_dir
-        self.vision_backend = vision_backend
+    def __init__(self, vision: VisionRuntime) -> None:
+        self._vision = vision
 
     def ui_schema(self) -> ConditionUISchema:
         return ConditionUISchema(
@@ -103,9 +104,5 @@ class MoodCondition:
             "target_chroma_range": list(spec["target_chroma_range"]),
             "target_lightness_contrast": float(spec["target_lightness_contrast"]),
             "preferred_harmony": spec["preferred_harmony"],
-            "mood_clip_vector": encode_text_context(
-                spec["prompt"],
-                models_dir=self.models_dir,
-                vision_backend=self.vision_backend,
-            ),
+            "mood_clip_vector": self._vision.encode_text_context(spec["prompt"]),
         }

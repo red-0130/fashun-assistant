@@ -10,6 +10,7 @@ from app.plugins.protocols import (
 
 if TYPE_CHECKING:
     from app.config import Settings
+    from app.vision import VisionRuntime
 
 
 class PluginRegistry:
@@ -47,7 +48,9 @@ class PluginRegistry:
         return [plugin.ui_schema() for plugin in self.conditions]
 
 
-def build_default_registry(settings: Settings) -> PluginRegistry:
+def build_default_registry(
+    settings: Settings, vision: VisionRuntime | None = None
+) -> PluginRegistry:
     from app.plugins.conditions.availability import AvailabilityCondition
     from app.plugins.conditions.color_harmony import ColorHarmonyCondition
     from app.plugins.conditions.event_type import EventTypeCondition
@@ -57,6 +60,9 @@ def build_default_registry(settings: Settings) -> PluginRegistry:
     from app.plugins.scoring.formality_rule import FormalityRule
     from app.plugins.scoring.thermal_rule import ThermalFitRule
     from app.plugins.scoring.vibe_rule import VibeAffinityRule
+    from app.vision import VisionRuntime as _VisionRuntime
+
+    runtime = vision or _VisionRuntime.from_settings(settings)
 
     registry = PluginRegistry()
     registry.register_condition(AvailabilityCondition())
@@ -66,18 +72,8 @@ def build_default_registry(settings: Settings) -> PluginRegistry:
             timeout_sec=settings.open_meteo_timeout_sec,
         )
     )
-    registry.register_condition(
-        EventTypeCondition(
-            models_dir=settings.models_dir,
-            vision_backend=settings.vision_backend,
-        )
-    )
-    registry.register_condition(
-        MoodCondition(
-            models_dir=settings.models_dir,
-            vision_backend=settings.vision_backend,
-        )
-    )
+    registry.register_condition(EventTypeCondition(runtime))
+    registry.register_condition(MoodCondition(runtime))
     registry.register_condition(ColorHarmonyCondition())
 
     registry.register_scoring_rule(ColorHarmonyRule())

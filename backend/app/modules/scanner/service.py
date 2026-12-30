@@ -1,16 +1,12 @@
 from __future__ import annotations
 
-import asyncio
 import uuid
 from datetime import datetime, timedelta, timezone
-from io import BytesIO
 from typing import Any, Literal
 
-from PIL import Image
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.config import Settings
 from app.core.garment import (
     GarmentAttributesIn,
     GarmentAttributesPatch,
@@ -25,8 +21,7 @@ from app.core.garment import (
 from app.core.storage import StorageBackend
 from app.db.models import Garment, StagedScan, User
 from app.llm import LLMService
-from app.vision.ingest import fetch_image_from_url, sanitize_image
-from app.vision.pipeline import run_scan_pipeline
+from app.vision import VisionRuntime
 
 ScanMode = Literal["closet_draft", "buy_or_not"]
 SourceType = Literal["camera", "upload", "url"]
@@ -36,12 +31,6 @@ AUTO_REFINE_THRESHOLD = 0.62
 
 def _as_utc(dt: datetime) -> datetime:
     return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
-
-
-def _load_image_bytes(raw: bytes) -> Image.Image:
-    with Image.open(BytesIO(raw)) as img:
-        img.load()
-        return img.copy()
 
 
 async def _maybe_auto_refine(
@@ -79,7 +68,7 @@ async def get_active_scan(
 async def create_staged_scan(
     session: AsyncSession,
     storage: StorageBackend,
-    settings: Settings,
+    vision: VisionRuntime,
     llm: LLMService,
     user: User,
     *,
@@ -94,22 +83,13 @@ async def create_staged_scan(
     if has_bytes == (clean_url is not None):
         raise GarmentValidationError("Provide exactly one of 'file' or 'source_url'")
 
-    candidate_urls: list[str] = []
     if raw_bytes is not None:
         resolved_source_type: SourceType = source_type or "upload"
+        result = await vision.analyze_upload(raw_bytes, crop_box=crop_box)
     else:
         assert clean_url is not None
-        raw_bytes, candidate_urls = await fetch_image_from_url(clean_url)
         resolved_source_type = source_type or "url"
-
-    original_img, original_webp = await asyncio.to_thread(sanitize_image, raw_bytes)
-    draft = await run_scan_pipeline(
-        original_img,
-        crop_box,
-        models_dir=settings.models_dir,
-        vision_backend=settings.vision_backend,
-        vision_threads=settings.vision_threads,
-    )
+        result = await vision.analyze_url(clean_url, crop_box=crop_box)
 
     scan_id = uuid.uuid4()
     prefix = f"{user.id}/{scan_id}"
@@ -117,16 +97,17 @@ async def create_staged_scan(
     cutout_key = f"{prefix}/cutout.webp"
     thumb_key = f"{prefix}/thumb.webp"
 
-    await storage.put(orig_key, original_webp, content_type="image/webp")
-    await storage.put(cutout_key, draft.cutout_webp, content_type="image/webp")
-    await storage.put(thumb_key, draft.thumb_webp, content_type="image/webp")
-
-    attrs = dict(draft.extracted_attributes)
-    if clean_url is not None and candidate_urls:
-        attrs["candidate_image_urls"] = candidate_urls
+    await storage.put(orig_key, result.original_webp, content_type="image/webp")
+    await storage.put(cutout_key, result.cutout_webp, content_type="image/webp")
+    await storage.put(thumb_key, result.thumb_webp, content_type="image/webp")
 
     attrs, ai_status, llm_refined = await _maybe_auto_refine(
-        llm, session, user, draft.cutout_webp, attrs, draft.scan_confidence
+        llm,
+        session,
+        user,
+        result.cutout_webp,
+        dict(result.extracted_attributes),
+        result.scan_confidence,
     )
 
     scan = StagedScan(
@@ -140,9 +121,9 @@ async def create_staged_scan(
         cutout_image_key=cutout_key,
         thumb_image_key=thumb_key,
         extracted_attributes_json=attrs,
-        scan_confidence=draft.scan_confidence,
+        scan_confidence=result.scan_confidence,
         llm_refined=llm_refined,
-        embedding=draft.embedding,
+        embedding=result.embedding,
         expires_at=datetime.now(timezone.utc) + SCAN_TTL,
     )
     session.add(scan)
@@ -154,7 +135,7 @@ async def create_staged_scan(
 async def recrop_staged_scan(
     session: AsyncSession,
     storage: StorageBackend,
-    settings: Settings,
+    vision: VisionRuntime,
     llm: LLMService,
     user: User,
     scan_id: uuid.UUID,
@@ -167,14 +148,7 @@ async def recrop_staged_scan(
     except (FileNotFoundError, ValueError) as exc:
         raise GarmentNotFoundError("Original scan image not found") from exc
 
-    original_img = await asyncio.to_thread(_load_image_bytes, orig_bytes)
-    draft = await run_scan_pipeline(
-        original_img,
-        crop_box,
-        models_dir=settings.models_dir,
-        vision_backend=settings.vision_backend,
-        vision_threads=settings.vision_threads,
-    )
+    draft = await vision.recrop_original(orig_bytes, crop_box=crop_box)
 
     await storage.put(scan.cutout_image_key, draft.cutout_webp, content_type="image/webp")
     await storage.put(scan.thumb_image_key, draft.thumb_webp, content_type="image/webp")

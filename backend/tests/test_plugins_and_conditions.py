@@ -16,7 +16,7 @@ from app.plugins.conditions import (
 )
 from app.plugins.protocols import SlotSchedulePolicy
 from app.plugins.registry import PluginRegistry
-from app.vision.fashion_clip import encode_text_context
+from app.vision import VisionRuntime
 
 
 def _garment(**overrides):
@@ -37,7 +37,7 @@ def test_registry_duplicate_guard_and_priority_order():
     reg = PluginRegistry()
     reg.register_condition(ColorHarmonyCondition())
     reg.register_condition(AvailabilityCondition())
-    reg.register_condition(EventTypeCondition(vision_backend="fixture"))
+    reg.register_condition(EventTypeCondition(VisionRuntime(vision_backend="fixture")))
 
     assert [c.condition_id for c in reg.conditions] == [
         "availability",
@@ -55,9 +55,10 @@ def test_registry_duplicate_guard_and_priority_order():
 
 
 def test_encode_text_context_fixture_unit_vector_and_cached():
-    v1 = encode_text_context("minimalist", models_dir="/nonexistent", vision_backend="fixture")
-    v2 = encode_text_context("minimalist", models_dir="/nonexistent", vision_backend="fixture")
-    v3 = encode_text_context("bold", models_dir="/nonexistent", vision_backend="fixture")
+    vision = VisionRuntime(models_dir="/nonexistent", vision_backend="fixture")
+    v1 = vision.encode_text_context("minimalist")
+    v2 = vision.encode_text_context("minimalist")
+    v3 = vision.encode_text_context("bold")
 
     assert v1.shape == (512,)
     assert v1.dtype == np.float32
@@ -181,7 +182,8 @@ def test_weather_warmth_targets_policy_and_exclusions():
 
 
 def test_event_type_bands_tolerance_and_denylists():
-    cond = EventTypeCondition(models_dir="/nonexistent", vision_backend="fixture")
+    vision = VisionRuntime(models_dir="/nonexistent", vision_backend="fixture")
+    cond = EventTypeCondition(vision)
     ctx_office = asyncio.run(cond.resolve_context({"event": "work_office"}, {}))
 
     assert cond.allows_garment(_garment(slot="base_top", category="dress_shirt", formality=4), ctx_office)[0] is True
@@ -199,7 +201,7 @@ def test_event_type_bands_tolerance_and_denylists():
 
 
 def test_mood_and_color_harmony_no_exclusions():
-    mood = MoodCondition(models_dir="/nonexistent", vision_backend="fixture")
+    mood = MoodCondition(VisionRuntime(models_dir="/nonexistent", vision_backend="fixture"))
     m_ctx = asyncio.run(mood.resolve_context({"mood": "bold"}, {}))
     assert mood.allows_garment(_garment(formality=1, status="active"), m_ctx) == (True, None)
     m_dir = mood.scoring_directives(m_ctx)

@@ -108,19 +108,19 @@ async def test_staged_scan_lifecycle_and_promotion_without_http(
 ) -> None:
     user = await _create_user(app_instance, "lifecycle-scan@example.com")
     storage = app_instance.state.storage
-    settings = app_instance.state.settings
+    vision = app_instance.state.vision
     llm = app_instance.state.llm
 
     async with app_instance.state.session_maker() as session:
         with pytest.raises(GarmentValidationError):
             await scanner_service.create_staged_scan(
-                session, storage, settings, llm, user, raw_bytes=None, source_url=None
+                session, storage, vision, llm, user, raw_bytes=None, source_url=None
             )
 
         scan, ai_status = await scanner_service.create_staged_scan(
             session,
             storage,
-            settings,
+            vision,
             llm,
             user,
             raw_bytes=_make_jpeg(),
@@ -134,7 +134,7 @@ async def test_staged_scan_lifecycle_and_promotion_without_http(
         recropped, _ = await scanner_service.recrop_staged_scan(
             session,
             storage,
-            settings,
+            vision,
             llm,
             user,
             scan.id,
@@ -168,15 +168,15 @@ async def test_staged_scan_lifecycle_and_promotion_without_http(
 async def test_scan_expiry_discard_and_gc(app_instance: FastAPI) -> None:
     user = await _create_user(app_instance, "lifecycle-gc@example.com")
     storage = app_instance.state.storage
-    settings = app_instance.state.settings
+    vision = app_instance.state.vision
     llm = app_instance.state.llm
 
     async with app_instance.state.session_maker() as session:
         scan_exp, _ = await scanner_service.create_staged_scan(
-            session, storage, settings, llm, user, raw_bytes=_make_jpeg()
+            session, storage, vision, llm, user, raw_bytes=_make_jpeg()
         )
         scan_disc, _ = await scanner_service.create_staged_scan(
-            session, storage, settings, llm, user, raw_bytes=_make_jpeg((10, 10, 10))
+            session, storage, vision, llm, user, raw_bytes=_make_jpeg((10, 10, 10))
         )
 
         await session.execute(
@@ -204,12 +204,12 @@ async def test_closet_service_patch_archive_and_hard_delete_conflict(
 ) -> None:
     user = await _create_user(app_instance, "lifecycle-closet@example.com")
     storage = app_instance.state.storage
-    settings = app_instance.state.settings
+    vision = app_instance.state.vision
     llm = app_instance.state.llm
 
     async with app_instance.state.session_maker() as session:
         scan, _ = await scanner_service.create_staged_scan(
-            session, storage, settings, llm, user, raw_bytes=_make_jpeg()
+            session, storage, vision, llm, user, raw_bytes=_make_jpeg()
         )
         garment = await scanner_service.promote_staged_scan(
             session,

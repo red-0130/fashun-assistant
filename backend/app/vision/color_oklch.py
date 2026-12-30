@@ -168,21 +168,16 @@ def hex_to_oklch_color(hex_str: str, ratio: float = 1.0) -> dict[str, Any]:
     }
 
 
-def _foreground_pixels(rgba: Image.Image) -> tuple[np.ndarray, np.ndarray]:
-    src = rgba.convert("RGBA")
-    arr = np.asarray(src)
+def _compute_interior_mask(arr: np.ndarray) -> np.ndarray:
     alpha = arr[..., 3]
     binary = (alpha >= 210).astype(np.uint8) * 255
-    eroded_img = Image.fromarray(binary, mode="L").filter(ImageFilter.MinFilter(7))
-    eroded_mask = np.asarray(eroded_img) >= 128
-    if int(eroded_mask.sum()) < 16:
-        eroded_mask = alpha >= 210
-    if int(eroded_mask.sum()) < 1:
-        eroded_mask = alpha > 0
-    if int(eroded_mask.sum()) < 1:
-        eroded_mask = np.ones_like(alpha, dtype=bool)
-    rgb = arr[..., :3][eroded_mask].astype(np.float64) / 255.0
-    return rgb, eroded_mask
+    mask = (
+        np.asarray(Image.fromarray(binary, mode="L").filter(ImageFilter.MinFilter(7)))
+        >= 128
+    )
+    if int(mask.sum()) < 16:
+        mask = alpha >= 210
+    return mask
 
 
 def _kmeans_oklab(
@@ -254,9 +249,17 @@ def _merge_clusters(
     return np.asarray(cs, dtype=np.float64), np.asarray(ws, dtype=np.float64)
 
 
-def extract_palette(rgba: Image.Image) -> list[dict[str, Any]]:
-    """Extract 1..3 dominant OKLCH color clusters from RGBA garment cutout."""
-    rgb, _ = _foreground_pixels(rgba)
+def _extract_palette_from_array(
+    arr: np.ndarray, interior_mask: np.ndarray
+) -> list[dict[str, Any]]:
+    alpha = arr[..., 3]
+    fg_mask = interior_mask
+    if int(fg_mask.sum()) < 1:
+        fg_mask = alpha > 0
+    if int(fg_mask.sum()) < 1:
+        fg_mask = np.ones_like(alpha, dtype=bool)
+    rgb = arr[..., :3][fg_mask].astype(np.float64) / 255.0
+
     if len(rgb) > 12_000:
         rng = np.random.default_rng(42)
         idx = rng.choice(len(rgb), size=12_000, replace=False)
@@ -306,20 +309,11 @@ def extract_palette(rgba: Image.Image) -> list[dict[str, Any]]:
     return palette
 
 
-def estimate_pattern_signal(
-    rgba: Image.Image, palette: list[dict[str, Any]]
+def _estimate_pattern_from_array(
+    arr: np.ndarray,
+    interior_mask: np.ndarray,
+    palette: list[dict[str, Any]],
 ) -> tuple[str, dict[str, float]]:
-    """Compute interior Laplacian variance + color cluster entropy for pattern priors."""
-    src = rgba.convert("RGBA")
-    arr = np.asarray(src)
-    alpha = arr[..., 3]
-    binary = (alpha >= 210).astype(np.uint8) * 255
-    mask = np.asarray(
-        Image.fromarray(binary, mode="L").filter(ImageFilter.MinFilter(7))
-    ) >= 128
-    if int(mask.sum()) < 16:
-        mask = alpha >= 210
-
     gray = (
         0.299 * arr[..., 0].astype(np.float64)
         + 0.587 * arr[..., 1].astype(np.float64)
@@ -336,7 +330,7 @@ def estimate_pattern_signal(
             + gray[1:-1, 2:]
             - 4.0 * center
         )
-        inner_mask = mask[1:-1, 1:-1]
+        inner_mask = interior_mask[1:-1, 1:-1]
         if int(inner_mask.sum()) >= 16:
             lap_var = float(np.var(lap[inner_mask]))
 
@@ -362,3 +356,30 @@ def estimate_pattern_signal(
         hint = "solid"
 
     return hint, boost
+
+
+def extract_palette_and_pattern(
+    rgba: Image.Image,
+) -> tuple[list[dict[str, Any]], str, dict[str, float]]:
+    """Extract dominant OKLCH palette and pattern signal using a single mask erosion."""
+    arr = np.asarray(rgba.convert("RGBA"))
+    interior_mask = _compute_interior_mask(arr)
+    palette = _extract_palette_from_array(arr, interior_mask)
+    hint, boost = _estimate_pattern_from_array(arr, interior_mask, palette)
+    return palette, hint, boost
+
+
+def extract_palette(rgba: Image.Image) -> list[dict[str, Any]]:
+    """Extract 1..3 dominant OKLCH color clusters from RGBA garment cutout."""
+    arr = np.asarray(rgba.convert("RGBA"))
+    interior_mask = _compute_interior_mask(arr)
+    return _extract_palette_from_array(arr, interior_mask)
+
+
+def estimate_pattern_signal(
+    rgba: Image.Image, palette: list[dict[str, Any]]
+) -> tuple[str, dict[str, float]]:
+    """Compute interior Laplacian variance + color cluster entropy for pattern priors."""
+    arr = np.asarray(rgba.convert("RGBA"))
+    interior_mask = _compute_interior_mask(arr)
+    return _estimate_pattern_from_array(arr, interior_mask, palette)

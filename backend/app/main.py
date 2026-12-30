@@ -25,6 +25,7 @@ from app.modules.outfits.router import router as outfits_router
 from app.modules.scanner.router import router as scanner_router
 from app.modules.scanner.service import purge_expired_staged_scans
 from app.plugins.registry import build_default_registry
+from app.vision import IngestError, VisionRuntime
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +34,7 @@ def create_app(
     settings: Settings | None = None,
     storage: StorageBackend | None = None,
     *,
+    vision: VisionRuntime | None = None,
     llm_transport: httpx.AsyncBaseTransport | None = None,
     llm_now_fn: Callable[[], datetime] | None = None,
     llm_jitter_fn: Callable[[], float] | None = None,
@@ -82,11 +84,21 @@ def create_app(
     ) -> JSONResponse:
         return JSONResponse(status_code=409, content={"detail": str(exc)})
 
-    registry = build_default_registry(cfg)
+    @app.exception_handler(IngestError)
+    async def _handle_ingest_error(
+        _request: Request, exc: IngestError
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=422, content={"detail": exc.detail, "code": exc.code}
+        )
+
+    vision_runtime = vision or VisionRuntime.from_settings(cfg)
+    registry = build_default_registry(cfg, vision=vision_runtime)
     app.state.settings = cfg
     app.state.engine = engine
     app.state.session_maker = session_maker
     app.state.storage = storage or build_storage(cfg)
+    app.state.vision = vision_runtime
     app.state.registry = registry
     app.state.llm = LLMService(
         cfg,

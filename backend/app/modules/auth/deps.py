@@ -9,6 +9,7 @@ from app.core.storage import StorageBackend
 from app.db.models import User
 from app.db.session import get_session
 from app.llm import LLMService
+from app.vision import VisionRuntime
 
 ACCESS_COOKIE = "access_token"
 CSRF_COOKIE = "csrf_token"
@@ -26,6 +27,10 @@ def get_storage(request: Request) -> StorageBackend:
 
 def get_llm_service(request: Request) -> LLMService:
     return request.app.state.llm
+
+
+def get_vision_runtime(request: Request) -> VisionRuntime:
+    return request.app.state.vision
 
 
 async def get_current_user(
