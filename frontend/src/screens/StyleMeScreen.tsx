@@ -15,6 +15,7 @@ import {
   formatSlotLabel,
 } from "../components/Primitives";
 import { useWorkspace } from "../workspace/WorkspaceContext";
+import { buildDefaultStyleMeConditions } from "../workspace/wardrobeWorkspace";
 
 export interface StyleMeScreenProps {
   onOpenSettings: () => void;
@@ -44,23 +45,27 @@ function getObjectRecord(val: unknown): Record<string, unknown> {
     : {};
 }
 
-function buildDefaultConditions(
-  list: ConditionUISchema[],
-): Record<string, Record<string, unknown>> {
-  const initial: Record<string, Record<string, unknown>> = {};
-  for (const item of list) {
-    initial[item.condition_id] = { ...getObjectRecord(item.default_value) };
-  }
-  return initial;
-}
-
 export function StyleMeScreen({ onOpenSettings }: StyleMeScreenProps) {
   const { workspace, state } = useWorkspace();
-  const { garments, anchors, conditions: schemas, throttled } = state;
-  const [conditions, setConditions] = useState<
-    Record<string, Record<string, unknown>>
-  >(() => buildDefaultConditions(schemas));
+  const {
+    user,
+    garments,
+    anchors,
+    conditions: schemas,
+    styleMeConditions,
+    resolvedWeather,
+    throttled,
+  } = state;
+  const conditions = useMemo(
+    () =>
+      Object.keys(styleMeConditions).length > 0
+        ? styleMeConditions
+        : buildDefaultStyleMeConditions(schemas),
+    [schemas, styleMeConditions],
+  );
   const [weatherOpen, setWeatherOpen] = useState(false);
+  const [locating, setLocating] = useState(false);
+  const [locationError, setLocationError] = useState<string | null>(null);
 
   const [prompt, setPrompt] = useState("");
   const [parsingPrompt, setParsingPrompt] = useState(false);
@@ -78,12 +83,15 @@ export function StyleMeScreen({ onOpenSettings }: StyleMeScreenProps) {
   const [error, setError] = useState<string | null>(null);
 
   const initializedRef = useRef(schemas.length > 0);
+  const generateSeqRef = useRef(0);
 
   // Load schema-driven conditions once (cached in workspace)
   useEffect(() => {
     if (schemas.length > 0) {
       if (!initializedRef.current) {
-        setConditions(buildDefaultConditions(schemas));
+        if (Object.keys(styleMeConditions).length === 0) {
+          workspace.setStyleMeConditions(buildDefaultStyleMeConditions(schemas));
+        }
         initializedRef.current = true;
       }
       return;
@@ -91,9 +99,8 @@ export function StyleMeScreen({ onOpenSettings }: StyleMeScreenProps) {
     let active = true;
     void workspace
       .ensureConditions()
-      .then((list) => {
+      .then(() => {
         if (!active) return;
-        setConditions(buildDefaultConditions(list));
         initializedRef.current = true;
       })
       .catch((err) => {
@@ -103,21 +110,23 @@ export function StyleMeScreen({ onOpenSettings }: StyleMeScreenProps) {
     return () => {
       active = false;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [schemas, workspace]);
 
   const updateConditionField = (conditionId: string, key: string, value: unknown) => {
-    setConditions((prev) => ({
-      ...prev,
+    workspace.setStyleMeConditions({
+      ...conditions,
       [conditionId]: {
-        ...(prev[conditionId] ?? {}),
+        ...(conditions[conditionId] ?? {}),
         [key]: value,
       },
-    }));
+    });
   };
 
   const generate = useCallback(
     async (overrideConditions?: Record<string, Record<string, unknown>>) => {
       if (garments.length === 0) return;
+      const seq = ++generateSeqRef.current;
       setError(null);
       setSavedFeedback(false);
       setGenerating(true);
@@ -128,14 +137,18 @@ export function StyleMeScreen({ onOpenSettings }: StyleMeScreenProps) {
           limit: 10,
           include_ai_note: false,
         });
+        if (seq !== generateSeqRef.current) return;
         setOutfits(res.outfits);
         setCurrentIdx(0);
         setGaps(res.closet_gaps ?? []);
         setStylistNote(res.stylist_note ?? null);
       } catch (err) {
+        if (seq !== generateSeqRef.current) return;
         setError(getErrorMessage(err, "Could not generate outfits."));
       } finally {
-        setGenerating(false);
+        if (seq === generateSeqRef.current) {
+          setGenerating(false);
+        }
       }
     },
     [anchors, conditions, garments.length, workspace],
@@ -167,7 +180,7 @@ export function StyleMeScreen({ onOpenSettings }: StyleMeScreenProps) {
           ...getObjectRecord(v),
         };
       }
-      setConditions(merged);
+      workspace.setStyleMeConditions(merged);
       await generate(merged);
     } catch (err) {
       setError(getErrorMessage(err, "Could not parse prompt."));
@@ -249,10 +262,81 @@ export function StyleMeScreen({ onOpenSettings }: StyleMeScreenProps) {
   };
 
   const weatherCond = conditions.weather ?? {};
-  const weatherTemp = typeof weatherCond.temp_c === "number" ? weatherCond.temp_c : 20;
-  const weatherPrecip = typeof weatherCond.precip === "string" ? weatherCond.precip : "none";
-  const weatherWindy = Boolean(weatherCond.windy);
+  const presetTemp = typeof weatherCond.temp_c === "number" ? weatherCond.temp_c : 20;
+  const presetPrecip = typeof weatherCond.precip === "string" ? weatherCond.precip : "none";
+  const presetWindy = Boolean(weatherCond.windy);
   const weatherMode = typeof weatherCond.mode === "string" ? weatherCond.mode : "preset";
+  const hasSavedCoords = user?.default_lat != null && user?.default_lon != null;
+  const hasLiveWeather =
+    weatherMode === "live" &&
+    hasSavedCoords &&
+    resolvedWeather !== null &&
+    resolvedWeather.mode === "live" &&
+    typeof resolvedWeather.temp_c === "number";
+  const isLiveFallback =
+    weatherMode === "live" &&
+    hasSavedCoords &&
+    resolvedWeather?.source === "fallback_preset";
+  const displayTemp = hasLiveWeather
+    ? (resolvedWeather.temp_c as number)
+    : presetTemp;
+  const displayPrecip =
+    hasLiveWeather && typeof resolvedWeather.precip === "string"
+      ? resolvedWeather.precip
+      : presetPrecip;
+  const displayWindy = hasLiveWeather
+    ? Boolean(resolvedWeather.windy)
+    : presetWindy;
+
+  const handleWeatherModeChange = (mode: "preset" | "live") => {
+    if (mode === weatherMode) return;
+    const next: Record<string, Record<string, unknown>> = {
+      ...conditions,
+      weather: {
+        ...(conditions.weather ?? {}),
+        mode,
+      },
+    };
+    workspace.setStyleMeConditions(next);
+    void generate(next);
+  };
+
+  const handleUseCurrentLocation = () => {
+    setLocationError(null);
+    if (!navigator.geolocation) {
+      setLocationError("Geolocation is not supported by this browser.");
+      return;
+    }
+    if (!user) return;
+    setLocating(true);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const default_lat = Number(pos.coords.latitude.toFixed(4));
+        const default_lon = Number(pos.coords.longitude.toFixed(4));
+        void workspace
+          .updatePreferences({
+            default_lat,
+            default_lon,
+            default_currency: user.default_currency,
+            ai_features_enabled: user.ai_features_enabled,
+          })
+          .then(() => {
+            void generate(conditions);
+          })
+          .catch((err) => {
+            setLocationError(getErrorMessage(err, "Failed to save location."));
+          })
+          .finally(() => {
+            setLocating(false);
+          });
+      },
+      () => {
+        setLocationError("Unable to read your location. Enter coordinates in Settings.");
+        setLocating(false);
+      },
+      { timeout: 8000 },
+    );
+  };
 
   const availabilityCond = conditions.availability ?? {};
   const onlyClean = availabilityCond.only_clean !== false;
@@ -272,19 +356,19 @@ export function StyleMeScreen({ onOpenSettings }: StyleMeScreenProps) {
           >
             <Icon
               name={
-                weatherPrecip === "snow"
+                displayPrecip === "snow"
                   ? "ac_unit"
-                  : weatherPrecip === "rain"
+                  : displayPrecip === "rain"
                     ? "rainy"
                     : "sunny"
               }
               className="h-4 w-4"
             />
-            <span className="tabular-nums">{Math.round(weatherTemp)}°C</span>
-            {weatherPrecip !== "none" ? (
-              <span className="capitalize">· {weatherPrecip}</span>
+            <span className="tabular-nums">{Math.round(displayTemp)}°C</span>
+            {displayPrecip !== "none" ? (
+              <span className="capitalize">· {displayPrecip}</span>
             ) : null}
-            {weatherWindy ? <span>· Windy</span> : null}
+            {displayWindy ? <span>· Windy</span> : null}
             <Icon
               name={weatherOpen ? "expand_less" : "expand_more"}
               className="h-4 w-4"
@@ -507,7 +591,7 @@ export function StyleMeScreen({ onOpenSettings }: StyleMeScreenProps) {
                   <button
                     key={m}
                     type="button"
-                    onClick={() => updateConditionField("weather", "mode", m)}
+                    onClick={() => handleWeatherModeChange(m)}
                     className={`min-h-[36px] rounded-lg px-3 text-xs font-semibold capitalize ${
                       weatherMode === m
                         ? "bg-light-surface text-light-on-surface shadow-sm dark:bg-dark-surface dark:text-dark-on-surface"
@@ -526,7 +610,7 @@ export function StyleMeScreen({ onOpenSettings }: StyleMeScreenProps) {
                   <div className="flex justify-between text-xs">
                     <span>Temperature</span>
                     <span className="font-mono font-semibold tabular-nums">
-                      {Math.round(weatherTemp)}°C
+                      {Math.round(presetTemp)}°C
                     </span>
                   </div>
                   <input
@@ -534,7 +618,7 @@ export function StyleMeScreen({ onOpenSettings }: StyleMeScreenProps) {
                     min={-10}
                     max={40}
                     step={1}
-                    value={weatherTemp}
+                    value={presetTemp}
                     onChange={(e) =>
                       updateConditionField("weather", "temp_c", Number(e.target.value))
                     }
@@ -547,10 +631,10 @@ export function StyleMeScreen({ onOpenSettings }: StyleMeScreenProps) {
                     <button
                       key={p}
                       type="button"
-                      aria-pressed={weatherPrecip === p}
+                      aria-pressed={presetPrecip === p}
                       onClick={() => updateConditionField("weather", "precip", p)}
                       className={`min-h-[44px] rounded-full border px-3.5 text-xs font-semibold capitalize ${
-                        weatherPrecip === p
+                        presetPrecip === p
                           ? "border-light-primary bg-light-primary text-light-on-primary dark:border-dark-primary dark:bg-dark-primary dark:text-dark-on-primary"
                           : "border-light-outline bg-light-background text-light-on-surface dark:border-dark-outline dark:bg-dark-background dark:text-dark-on-surface"
                       }`}
@@ -560,10 +644,10 @@ export function StyleMeScreen({ onOpenSettings }: StyleMeScreenProps) {
                   ))}
                   <button
                     type="button"
-                    aria-pressed={weatherWindy}
-                    onClick={() => updateConditionField("weather", "windy", !weatherWindy)}
+                    aria-pressed={presetWindy}
+                    onClick={() => updateConditionField("weather", "windy", !presetWindy)}
                     className={`min-h-[44px] rounded-full border px-3.5 text-xs font-semibold ${
-                      weatherWindy
+                      presetWindy
                         ? "border-light-primary bg-light-primary text-light-on-primary dark:border-dark-primary dark:bg-dark-primary dark:text-dark-on-primary"
                         : "border-light-outline bg-light-background text-light-on-surface dark:border-dark-outline dark:bg-dark-background dark:text-dark-on-surface"
                     }`}
@@ -573,9 +657,43 @@ export function StyleMeScreen({ onOpenSettings }: StyleMeScreenProps) {
                 </div>
               </>
             ) : (
-              <p className="text-xs text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                Uses your saved home latitude/longitude from Settings (falls back to preset if unset).
-              </p>
+              <div className="space-y-2.5">
+                {!hasSavedCoords ? (
+                  <p className="text-xs text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                    Home coordinates aren&apos;t configured yet. Currently using preset fallback ({Math.round(presetTemp)}°C).
+                  </p>
+                ) : isLiveFallback ? (
+                  <p className="text-xs text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                    Live weather is temporarily unavailable. Currently using preset fallback ({Math.round(presetTemp)}°C).
+                  </p>
+                ) : (
+                  <p className="text-xs text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                    Live weather uses your saved home coordinates from Settings.
+                  </p>
+                )}
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={locating}
+                    onClick={() => void handleUseCurrentLocation()}
+                    className="min-h-[40px] rounded-xl bg-light-primary px-3.5 text-xs font-semibold text-light-on-primary disabled:opacity-50 dark:bg-dark-primary dark:text-dark-on-primary"
+                  >
+                    {locating ? "Locating…" : "Use current location"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onOpenSettings}
+                    className="min-h-[40px] rounded-xl border border-light-outline bg-light-background px-3.5 text-xs font-semibold text-light-on-surface dark:border-dark-outline dark:bg-dark-background dark:text-dark-on-surface"
+                  >
+                    Open Settings
+                  </button>
+                </div>
+                {locationError ? (
+                  <p className="text-xs text-light-on-error-container dark:text-dark-on-error-container">
+                    {locationError}
+                  </p>
+                ) : null}
+              </div>
             )}
           </div>
         ) : null}

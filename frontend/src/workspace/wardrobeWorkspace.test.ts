@@ -267,6 +267,121 @@ describe("WardrobeWorkspace mutations and workflows", () => {
     expect(port.calls["outfits.listConditions"]).toBe(1);
   });
 
+  test("ensureConditions seeds styleMeConditions once and preserves user weather mode", async () => {
+    const port = createInMemoryBackendPort({
+      user: SAMPLE_USER,
+      conditions: [SAMPLE_CONDITION],
+    });
+    const ws = createWardrobeWorkspace(port);
+
+    await ws.ensureConditions();
+    expect(ws.getState().styleMeConditions.weather).toEqual({
+      mode: "preset",
+      temp_c: 18,
+      precip: "none",
+      windy: false,
+    });
+
+    ws.setStyleMeConditions({
+      weather: { mode: "live", temp_c: 18, precip: "none", windy: false },
+    });
+    await ws.ensureConditions();
+    expect(ws.getState().styleMeConditions.weather?.mode).toBe("live");
+    expect(port.calls["outfits.listConditions"]).toBe(1);
+  });
+
+  test("resolvedWeather caches only for live mode and resets on coordinate change or logout", async () => {
+    const liveWeather = {
+      mode: "live",
+      temp_c: 11,
+      precip: "rain",
+      windy: true,
+      source: "open_meteo",
+    };
+    const port = createInMemoryBackendPort({
+      user: SAMPLE_USER,
+      conditions: [SAMPLE_CONDITION],
+      generateResponse: {
+        outfits: [],
+        closet_gaps: [],
+        resolved_weather: liveWeather,
+        stylist_note: null,
+        ai_status: "disabled",
+      },
+    });
+    const ws = createWardrobeWorkspace(port);
+    await ws.bootstrap();
+    await ws.ensureConditions();
+
+    // Preset mode leaves resolvedWeather untouched
+    await ws.generateOutfits({
+      anchor_garment_ids: [],
+      conditions: { weather: { mode: "preset", temp_c: 20, precip: "none", windy: false } },
+      limit: 5,
+      include_ai_note: false,
+    });
+    expect(ws.getState().resolvedWeather).toBeNull();
+
+    // Live mode caches res.resolved_weather
+    ws.setStyleMeConditions({
+      weather: { mode: "live", temp_c: 20, precip: "none", windy: false },
+    });
+    await ws.generateOutfits({
+      anchor_garment_ids: [],
+      conditions: { weather: { mode: "live", temp_c: 20, precip: "none", windy: false } },
+      limit: 5,
+      include_ai_note: false,
+    });
+    expect(ws.getState().resolvedWeather).toEqual(liveWeather);
+
+    // Preset mode leaves previously cached resolvedWeather untouched
+    await ws.generateOutfits({
+      anchor_garment_ids: [],
+      conditions: { weather: { mode: "preset", temp_c: 20, precip: "none", windy: false } },
+      limit: 5,
+      include_ai_note: false,
+    });
+    expect(ws.getState().resolvedWeather).toEqual(liveWeather);
+
+    // Changing default_lat/default_lon resets resolvedWeather
+    await ws.updatePreferences({
+      default_lat: 40.7128,
+      default_lon: -74.006,
+      default_currency: "CAD",
+      ai_features_enabled: true,
+    });
+    expect(ws.getState().resolvedWeather).toBeNull();
+
+    // Re-cache, then clearing coords resets resolvedWeather
+    await ws.generateOutfits({
+      anchor_garment_ids: [],
+      conditions: { weather: { mode: "live", temp_c: 20, precip: "none", windy: false } },
+      limit: 5,
+      include_ai_note: false,
+    });
+    expect(ws.getState().resolvedWeather).toEqual(liveWeather);
+    await ws.updatePreferences({
+      default_lat: null,
+      default_lon: null,
+      default_currency: "CAD",
+      ai_features_enabled: true,
+    });
+    expect(ws.getState().resolvedWeather).toBeNull();
+
+    // Re-cache, then logout clears both styleMeConditions and resolvedWeather
+    await ws.generateOutfits({
+      anchor_garment_ids: [],
+      conditions: { weather: { mode: "live", temp_c: 20, precip: "none", windy: false } },
+      limit: 5,
+      include_ai_note: false,
+    });
+    expect(ws.getState().resolvedWeather).toEqual(liveWeather);
+    expect(ws.getState().styleMeConditions.weather?.mode).toBe("live");
+    await ws.logout();
+    expect(ws.getState().styleMeConditions).toEqual({});
+    expect(ws.getState().resolvedWeather).toBeNull();
+  });
+
   test("global throttled tracks AI responses across all AI workflows and clears on BYOK", async () => {
     const port = createInMemoryBackendPort({
       user: SAMPLE_USER,

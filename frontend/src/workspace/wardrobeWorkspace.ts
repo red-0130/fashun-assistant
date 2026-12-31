@@ -33,6 +33,57 @@ import {
 } from "../api/port";
 import type { GarmentAttributePayload } from "../utils/garmentDraft";
 
+export type WeatherMode = "preset" | "live";
+
+const WEATHER_MODE_STORAGE_KEY = "fashun.weather_mode";
+
+function readSavedWeatherMode(): WeatherMode | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const val = window.localStorage.getItem(WEATHER_MODE_STORAGE_KEY);
+    return val === "preset" || val === "live" ? val : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveWeatherMode(mode: WeatherMode): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(WEATHER_MODE_STORAGE_KEY, mode);
+  } catch {
+    // Ignore storage quota or access errors.
+  }
+}
+
+function clearSavedWeatherMode(): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.removeItem(WEATHER_MODE_STORAGE_KEY);
+  } catch {
+    // Ignore storage access errors.
+  }
+}
+
+export function buildDefaultStyleMeConditions(
+  list: ConditionUISchema[],
+): Record<string, Record<string, unknown>> {
+  const initial: Record<string, Record<string, unknown>> = {};
+  for (const item of list) {
+    const raw = item.default_value;
+    const obj =
+      raw && typeof raw === "object" && !Array.isArray(raw)
+        ? (raw as Record<string, unknown>)
+        : {};
+    initial[item.condition_id] = { ...obj };
+  }
+  const savedMode = readSavedWeatherMode();
+  if (initial.weather && (savedMode === "preset" || savedMode === "live")) {
+    initial.weather.mode = savedMode;
+  }
+  return initial;
+}
+
 export interface WorkspaceState {
   user: User | null;
   booting: boolean;
@@ -43,6 +94,8 @@ export interface WorkspaceState {
   wishlist: WishlistItem[];
   anchors: Garment[];
   conditions: ConditionUISchema[];
+  styleMeConditions: Record<string, Record<string, unknown>>;
+  resolvedWeather: Record<string, unknown> | null;
   llmStatus: LLMStatus | null;
   throttled: boolean;
 }
@@ -74,6 +127,7 @@ export interface WardrobeWorkspace {
   removeAnchor(id: string): void;
   clearAnchors(): void;
   ensureConditions(): Promise<ConditionUISchema[]>;
+  setStyleMeConditions(next: Record<string, Record<string, unknown>>): void;
   parsePrompt(prompt: string): Promise<ParsePromptResponse>;
   generateOutfits(input: GenerateOutfitsInput): Promise<GenerateOutfitsResponse>;
   rerollSlot(input: RerollSlotInput): Promise<RerollSlotResponse>;
@@ -104,6 +158,8 @@ const INITIAL_STATE: WorkspaceState = {
   wishlist: [],
   anchors: [],
   conditions: [],
+  styleMeConditions: {},
+  resolvedWeather: null,
   llmStatus: null,
   throttled: false,
 };
@@ -257,6 +313,7 @@ export function createWardrobeWorkspace(
         // Clear local session regardless of server failure.
       } finally {
         conditionsPromise = null;
+        clearSavedWeatherMode();
         setState({
           user: null,
           loadError: null,
@@ -265,14 +322,24 @@ export function createWardrobeWorkspace(
           wishlist: [],
           anchors: [],
           conditions: [],
+          styleMeConditions: {},
+          resolvedWeather: null,
           llmStatus: null,
           throttled: false,
         });
       }
     },
     async updatePreferences(input) {
+      const prevLat = state.user?.default_lat ?? null;
+      const prevLon = state.user?.default_lon ?? null;
       const updated = await port.auth.updatePreferences(input);
-      setState({ user: updated });
+      const nextLat = updated.default_lat ?? null;
+      const nextLon = updated.default_lon ?? null;
+      setState(
+        prevLat !== nextLat || prevLon !== nextLon
+          ? { user: updated, resolvedWeather: null }
+          : { user: updated },
+      );
       void refreshLlmStatus();
       return updated;
     },
@@ -360,13 +427,27 @@ export function createWardrobeWorkspace(
       conditionsPromise = port.outfits
         .listConditions()
         .then((list) => {
-          setState({ conditions: list });
+          setState(
+            Object.keys(state.styleMeConditions).length === 0
+              ? {
+                  conditions: list,
+                  styleMeConditions: buildDefaultStyleMeConditions(list),
+                }
+              : { conditions: list },
+          );
           return list;
         })
         .finally(() => {
           conditionsPromise = null;
         });
       return conditionsPromise;
+    },
+    setStyleMeConditions(next) {
+      const mode = next.weather?.mode;
+      if (mode === "preset" || mode === "live") {
+        saveWeatherMode(mode);
+      }
+      setState({ styleMeConditions: next });
     },
     async parsePrompt(prompt) {
       const res = await port.outfits.parsePrompt(prompt);
@@ -376,6 +457,9 @@ export function createWardrobeWorkspace(
     async generateOutfits(input) {
       const res = await port.outfits.generate(input);
       syncAiStatus(res.ai_status);
+      if (input.conditions.weather?.mode === "live" && res.resolved_weather !== null) {
+        setState({ resolvedWeather: res.resolved_weather });
+      }
       return res;
     },
     rerollSlot(input) {

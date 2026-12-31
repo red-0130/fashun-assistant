@@ -10,11 +10,12 @@ import {
   formatSlotLabel,
   VerdictBadge,
 } from "./components/Primitives";
-import type { Garment, LLMStatus, User } from "./api/client";
+import type { ConditionUISchema, Garment, LLMStatus, User } from "./api/client";
 import { AuthScreen } from "./screens/AuthScreen";
 import { ClosetScreen } from "./screens/ClosetScreen";
 import { GarmentEditSheet } from "./screens/GarmentEditSheet";
 import { SettingsScreen } from "./screens/SettingsScreen";
+import { StyleMeScreen } from "./screens/StyleMeScreen";
 import {
   buildGarmentPayload,
   diffRefinedAttributes,
@@ -467,5 +468,109 @@ describe("Garment edit and delete-move", () => {
       </WorkspaceProvider>,
     );
     expect(settingsHtml).toContain(`Fashun Assistant v${version}`);
+  });
+});
+
+describe("StyleMeScreen weather pill display", () => {
+  const weatherCondition: ConditionUISchema = {
+    condition_id: "weather",
+    title: "Weather",
+    icon: "sunny",
+    json_schema: { type: "object", properties: {} },
+    default_value: { mode: "preset", temp_c: 20, precip: "none", windy: false },
+  };
+
+  const liveWeather = {
+    mode: "live",
+    temp_c: 11,
+    precip: "rain",
+    windy: true,
+    source: "open_meteo",
+  };
+
+  const userWithCoords: User = {
+    id: "u-1",
+    email: "alex@example.com",
+    display_name: "Alex Morgan",
+    default_lat: 37.7749,
+    default_lon: -122.4194,
+    default_currency: "CAD",
+    ai_features_enabled: true,
+  };
+
+  test("renders live weather in live mode with saved coordinates", () => {
+    const ws = createWardrobeWorkspace(
+      createInMemoryBackendPort({ user: userWithCoords, conditions: [weatherCondition] }),
+      {
+        user: userWithCoords,
+        booting: false,
+        conditions: [weatherCondition],
+        styleMeConditions: {
+          weather: { mode: "live", temp_c: 20, precip: "none", windy: false },
+        },
+        resolvedWeather: liveWeather,
+      },
+    );
+
+    const html = renderToStaticMarkup(
+      <WorkspaceProvider workspace={ws}>
+        <StyleMeScreen onOpenSettings={() => {}} />
+      </WorkspaceProvider>,
+    );
+    expect(html).toContain("11°C");
+    expect(html).toContain("rain");
+    expect(html).toContain("Windy");
+    expect(html).not.toContain("20°C");
+  });
+
+  test("renders preset temperature in preset mode even when live resolvedWeather is cached", () => {
+    const ws = createWardrobeWorkspace(
+      createInMemoryBackendPort({ user: userWithCoords, conditions: [weatherCondition] }),
+      {
+        user: userWithCoords,
+        booting: false,
+        conditions: [weatherCondition],
+        styleMeConditions: {
+          weather: { mode: "preset", temp_c: 20, precip: "none", windy: false },
+        },
+        resolvedWeather: liveWeather,
+      },
+    );
+
+    const html = renderToStaticMarkup(
+      <WorkspaceProvider workspace={ws}>
+        <StyleMeScreen onOpenSettings={() => {}} />
+      </WorkspaceProvider>,
+    );
+    expect(html).toContain("20°C");
+    expect(html).not.toContain("11°C");
+  });
+
+  test("renders preset fallback in live mode when coordinates are unconfigured", () => {
+    const userWithoutCoords: User = {
+      ...userWithCoords,
+      default_lat: null,
+      default_lon: null,
+    };
+    const ws = createWardrobeWorkspace(
+      createInMemoryBackendPort({ user: userWithoutCoords, conditions: [weatherCondition] }),
+      {
+        user: userWithoutCoords,
+        booting: false,
+        conditions: [weatherCondition],
+        styleMeConditions: {
+          weather: { mode: "live", temp_c: 20, precip: "none", windy: false },
+        },
+        resolvedWeather: liveWeather,
+      },
+    );
+
+    const html = renderToStaticMarkup(
+      <WorkspaceProvider workspace={ws}>
+        <StyleMeScreen onOpenSettings={() => {}} />
+      </WorkspaceProvider>,
+    );
+    expect(html).toContain("20°C");
+    expect(html).not.toContain("11°C");
   });
 });
