@@ -88,6 +88,7 @@ function makeGarmentFromPayload(
   userId: string,
   payload: GarmentAttributePayload,
   scan?: StagedScan,
+  currency = "CAD",
 ): Garment {
   const now = "2026-12-30T00:00:00Z";
   return {
@@ -108,6 +109,7 @@ function makeGarmentFromPayload(
     weather_traits_json: payload.weather_traits,
     seasons_json: payload.seasons,
     purchase_price_cents: payload.purchase_price_cents,
+    currency,
     is_available: true,
     status: "active",
     original_image_key: scan?.original_image_key ?? `${userId}/${id}/orig.webp`,
@@ -204,6 +206,7 @@ export function createInMemoryBackendPort(
               display_name: input.email.split("@")[0] || "User",
               default_lat: null,
               default_lon: null,
+              default_currency: "CAD",
               ai_features_enabled: true,
             };
         return { ...currentUser };
@@ -216,6 +219,7 @@ export function createInMemoryBackendPort(
           display_name: input.display_name,
           default_lat: null,
           default_lon: null,
+          default_currency: "CAD",
           ai_features_enabled: true,
         };
         return { ...currentUser };
@@ -302,6 +306,7 @@ export function createInMemoryBackendPort(
           currentUser?.id ?? "u-1",
           payload,
           scan,
+          currentUser?.default_currency ?? "CAD",
         );
         garments = [committed, ...garments];
         scans = scans.filter((s) => s.id !== scanId);
@@ -408,7 +413,7 @@ export function createInMemoryBackendPort(
           thumb_image_key: scan?.thumb_image_key ?? `u-1/${scanId}/thumb.webp`,
           source_url: scan?.source_url ?? null,
           price_cents: input.price_cents ?? null,
-          currency: "USD",
+          currency: currentUser?.default_currency ?? "CAD",
           verdict_snapshot_json: seed.verdictResponse ?? DEFAULT_VERDICT,
           notes: null,
           created_at: "2026-12-30T00:00:00Z",
@@ -424,6 +429,7 @@ export function createInMemoryBackendPort(
           currentUser?.id ?? "u-1",
           overrides,
           scan,
+          currentUser?.default_currency ?? "CAD",
         );
         garments = [promoted, ...garments];
         scans = scans.filter((s) => s.id !== scanId);

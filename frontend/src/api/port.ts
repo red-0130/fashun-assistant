@@ -33,6 +33,7 @@ export interface RegisterInput {
 export interface UpdatePreferencesInput {
   default_lat: number | null;
   default_lon: number | null;
+  default_currency: string;
   ai_features_enabled: boolean;
 }
 

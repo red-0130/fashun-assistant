@@ -13,6 +13,7 @@ import type { Garment, LLMStatus, User } from "./api/client";
 import { AuthScreen } from "./screens/AuthScreen";
 import { ClosetScreen } from "./screens/ClosetScreen";
 import { GarmentEditSheet } from "./screens/GarmentEditSheet";
+import { SettingsScreen } from "./screens/SettingsScreen";
 import {
   buildGarmentPayload,
   diffRefinedAttributes,
@@ -98,6 +99,8 @@ describe("Primitives formatters and VerdictBadge", () => {
     expect(formatSlotLabel("custom_slot")).toBe("Custom Slot");
     expect(formatCategoryLabel("chunky_knit")).toBe("Chunky Knit");
     expect(formatPrice(null)).toBe("");
+    expect(formatPrice(12000)).toContain("120");
+    expect(formatPrice(12000)).toMatch(/CA\$|CAD/);
     expect(formatPrice(12000, "USD")).toContain("120");
     expect(formatPrice(4995, "USD")).toContain("49.95");
   });
@@ -243,6 +246,7 @@ describe("Garment edit and delete-move", () => {
     weather_traits_json: ["breathable"],
     seasons_json: ["autumn", "winter"],
     purchase_price_cents: 12000,
+    currency: "CAD",
     is_available: true,
     status: "active",
     original_image_key: "u-1/g-1/orig.webp",
@@ -351,6 +355,7 @@ describe("Garment edit and delete-move", () => {
       display_name: "Alex Morgan",
       default_lat: null,
       default_lon: null,
+      default_currency: "CAD",
       ai_features_enabled: true,
     };
     const workspace = createWardrobeWorkspace(
@@ -390,6 +395,7 @@ describe("Garment edit and delete-move", () => {
       display_name: "Alex Morgan",
       default_lat: null,
       default_lon: null,
+      default_currency: "CAD",
       ai_features_enabled: true,
     };
     const appWorkspace = createWardrobeWorkspace(
@@ -399,5 +405,39 @@ describe("Garment edit and delete-move", () => {
     const appHtml = renderToStaticMarkup(<App workspace={appWorkspace} initialTab="closet" />);
     expect(appHtml).toContain("M 36 18 H 220");
     expect(appHtml).not.toContain(">FA<");
+  });
+
+  test("SettingsScreen renders default currency selector and GarmentEditSheet uses garment currency", () => {
+    const user: User = {
+      id: "u-1",
+      email: "alex@example.com",
+      display_name: "Alex Morgan",
+      default_lat: null,
+      default_lon: null,
+      default_currency: "GBP",
+      ai_features_enabled: true,
+    };
+    const eurGarment: Garment = { ...sampleGarment, currency: "EUR" };
+    const ws = createWardrobeWorkspace(
+      createInMemoryBackendPort({ user, garments: [eurGarment] }),
+      { user, booting: false, garments: [eurGarment] },
+    );
+
+    const settingsHtml = renderToStaticMarkup(
+      <WorkspaceProvider workspace={ws}>
+        <SettingsScreen />
+      </WorkspaceProvider>,
+    );
+    expect(settingsHtml).toContain("Default Currency");
+    expect(settingsHtml).toContain('id="pref-currency"');
+    expect(settingsHtml).toContain('value="CAD"');
+    expect(settingsHtml).toContain('value="GBP" selected=""');
+
+    const editHtml = renderToStaticMarkup(
+      <WorkspaceProvider workspace={ws}>
+        <GarmentEditSheet garment={eurGarment} onClose={() => {}} />
+      </WorkspaceProvider>,
+    );
+    expect(editHtml).toContain("Price (optional, EUR)");
   });
 });

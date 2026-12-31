@@ -19,7 +19,7 @@ from app.core.garment import (
     validate_slot_category,
 )
 from app.core.storage import StorageBackend
-from app.db.models import Garment, StagedScan, User
+from app.db.models import DEFAULT_CURRENCY, Garment, StagedScan, User
 from app.llm import LLMService
 from app.vision import VisionRuntime
 
@@ -271,6 +271,7 @@ async def promote_staged_scan(
     *,
     commit: GarmentAttributesIn | None = None,
     overrides: GarmentAttributesPatch | None = None,
+    currency: str | None = None,
 ) -> Garment:
     """Transactionally promote an active StagedScan to a Garment."""
     scan = await get_active_scan(session, scan_id, user_id)
@@ -327,6 +328,7 @@ async def promote_staged_scan(
         weather_traits_json=list(merged["weather_traits"]),
         seasons_json=list(merged["seasons"]),
         purchase_price_cents=merged.get("purchase_price_cents"),
+        currency=(currency or DEFAULT_CURRENCY).upper(),
         original_image_key=scan.original_image_key,
         cutout_image_key=scan.cutout_image_key,
         thumb_image_key=scan.thumb_image_key,

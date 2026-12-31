@@ -16,6 +16,7 @@ const SAMPLE_USER: User = {
   display_name: "Alex Morgan",
   default_lat: 37.7749,
   default_lon: -122.4194,
+  default_currency: "CAD",
   ai_features_enabled: true,
 };
 
@@ -37,6 +38,7 @@ const SAMPLE_GARMENT: Garment = {
   weather_traits_json: ["breathable"],
   seasons_json: ["autumn", "winter"],
   purchase_price_cents: 12000,
+  currency: "CAD",
   is_available: true,
   status: "active",
   original_image_key: "u-1/g-1/orig.webp",

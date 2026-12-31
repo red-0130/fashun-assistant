@@ -22,7 +22,7 @@ from app.core.garment import (
 )
 from app.core.storage import StorageBackend
 from app.core.vector import cosine_similarity
-from app.db.models import User, WishlistItem
+from app.db.models import DEFAULT_CURRENCY, User, WishlistItem
 from app.llm import LLMService
 from app.modules.closet import service as closet_service
 from app.modules.outfits.solver import OutfitSolver
@@ -516,7 +516,7 @@ async def save_to_wishlist(
     *,
     name: str | None = None,
     price_cents: int | None = None,
-    currency: str = "USD",
+    currency: str | None = None,
     source_url: str | None = None,
     notes: str | None = None,
     overrides: GarmentAttributesPatch | None = None,
@@ -568,7 +568,7 @@ async def save_to_wishlist(
     resolved_price = (
         price_cents if price_cents is not None else merged_attrs.get("purchase_price_cents")
     )
-    resolved_currency = currency.upper() if currency else "USD"
+    resolved_currency = (currency or user.default_currency or DEFAULT_CURRENCY).upper()
     resolved_source_url = source_url.strip() if source_url else scan.source_url
 
     attributes_snapshot = {

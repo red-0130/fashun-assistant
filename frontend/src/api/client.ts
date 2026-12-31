@@ -206,6 +206,7 @@ export interface User {
   display_name: string;
   default_lat: number | null;
   default_lon: number | null;
+  default_currency: string;
   ai_features_enabled: boolean;
 }
 
@@ -260,6 +261,7 @@ export interface Garment {
   weather_traits_json: string[];
   seasons_json: string[];
   purchase_price_cents: number | null;
+  currency: string | null;
   is_available: boolean;
   status: string;
   original_image_key: string;

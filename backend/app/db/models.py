@@ -29,6 +29,14 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 from app.core.vector import Embedding
 
 JSON_VARIANT = JSON().with_variant(JSONB(), "postgresql")
+DEFAULT_CURRENCY = "CAD"
+
+
+def normalize_currency_code(value: str) -> str:
+    code = value.strip().upper()
+    if len(code) != 3 or not code.isascii() or not code.isalpha():
+        raise ValueError("currency must be a 3-letter ISO-4217 code")
+    return code
 
 
 class Base(DeclarativeBase):
@@ -46,6 +54,9 @@ class User(Base):
     default_lon: Mapped[float | None] = mapped_column(Float, nullable=True)
     default_timezone: Mapped[str | None] = mapped_column(
         String(64), nullable=True, default="UTC", server_default="UTC"
+    )
+    default_currency: Mapped[str] = mapped_column(
+        String(3), nullable=False, default=DEFAULT_CURRENCY, server_default=DEFAULT_CURRENCY
     )
     ai_features_enabled: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=True, server_default=true()
@@ -148,7 +159,7 @@ class Garment(Base):
     # Reserved hooks for future Wear Calendar & Cost-Per-Wear module
     purchase_price_cents: Mapped[int | None] = mapped_column(Integer, nullable=True)
     currency: Mapped[str | None] = mapped_column(
-        String(3), nullable=True, default="USD", server_default="USD"
+        String(3), nullable=True, default=DEFAULT_CURRENCY, server_default=DEFAULT_CURRENCY
     )
     acquired_at: Mapped[date | None] = mapped_column(Date, nullable=True)
     wear_count: Mapped[int] = mapped_column(
@@ -208,7 +219,7 @@ class WishlistItem(Base):
     source_url: Mapped[str | None] = mapped_column(String(1024), nullable=True)
     price_cents: Mapped[int | None] = mapped_column(Integer, nullable=True)
     currency: Mapped[str | None] = mapped_column(
-        String(3), nullable=True, default="USD", server_default="USD"
+        String(3), nullable=True, default=DEFAULT_CURRENCY, server_default=DEFAULT_CURRENCY
     )
     verdict_snapshot_json: Mapped[dict[str, Any]] = mapped_column(JSON_VARIANT, nullable=False)
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)

@@ -15,6 +15,7 @@ import {
 } from "../utils/garmentDraft";
 import { Icon } from "./Icon";
 import {
+  DEFAULT_CURRENCY,
   SwatchPill,
   ThrottlePill,
   formatCategoryLabel,
@@ -125,12 +126,14 @@ export interface GarmentAttributeFieldsProps {
   draft: GarmentDraft;
   onChange: (next: GarmentDraft) => void;
   disabled?: boolean;
+  currency?: string;
 }
 
 export function GarmentAttributeFields({
   draft,
   onChange,
   disabled = false,
+  currency = DEFAULT_CURRENCY,
 }: GarmentAttributeFieldsProps) {
   const categoryOptions = SLOT_CATEGORIES[draft.slot] ?? [];
 
@@ -356,7 +359,7 @@ export function GarmentAttributeFields({
       {/* Optional price */}
       <label className="block max-w-xs space-y-1">
         <span className="text-xs font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant">
-          Price (optional, USD)
+          Price (optional, {(currency || DEFAULT_CURRENCY).toUpperCase()})
         </span>
         <input
           type="number"

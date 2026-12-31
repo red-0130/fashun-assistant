@@ -34,6 +34,7 @@ function makeGarment(overrides: Partial<Garment> = {}): Garment {
     weather_traits_json: ["breathable"],
     seasons_json: ["autumn", "winter"],
     purchase_price_cents: 12000,
+    currency: "CAD",
     is_available: true,
     status: "active",
     original_image_key: "u-1/g-1/orig.webp",

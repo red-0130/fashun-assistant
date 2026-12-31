@@ -147,6 +147,7 @@ async def test_scan_crop_refine_commit_and_closet_flow(
     assert garment["brand"] == "Northloom"
     assert garment["seasons_json"] == ["autumn", "winter"]
     assert garment["purchase_price_cents"] == 12000
+    assert garment["currency"] == "CAD"
     assert abs(sum(c["ratio"] for c in garment["colors_json"]) - 1.0) < 1e-4
     assert garment["colors_json"][0]["hex"] == "#1f2e46"
     assert garment["primary_is_neutral"] is True

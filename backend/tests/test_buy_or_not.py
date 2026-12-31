@@ -349,6 +349,7 @@ async def test_ephemeral_isolation_wishlist_copy_promote_discard_and_gc(
     wish = wish_resp.json()
     assert wish["name"] == "Wishlisted Jacket"
     assert wish["price_cents"] == 15900
+    assert wish["currency"] == "CAD"
     assert wish["verdict_snapshot_json"]["verdict"] in ("STRONG_BUY", "CONDITIONAL_BUY", "SKIP")
     assert wish["cutout_image_key"] != scan_data["cutout_image_key"]
 
@@ -398,9 +399,47 @@ async def test_ephemeral_isolation_wishlist_copy_promote_discard_and_gc(
     assert promoted.status_code == 201, promoted.text
     assert promoted.json()["name"] == "Bought Blazer"
     assert promoted.json()["purchase_price_cents"] == 22000
+    assert promoted.json()["currency"] == "CAD"
     assert promoted.json()["seasons_json"] == ["spring", "autumn", "winter"]
     assert (await client.get(f"/api/v1/scans/{scan2.id}", headers=ha)).status_code == 404
     assert len((await client.get("/api/v1/garments", headers=ha)).json()) == 1
+
+    # Changing user default_currency applies only to newly created items
+    pref_resp = await client.patch(
+        "/api/v1/auth/me", headers=ha, json={"default_currency": "GBP"}
+    )
+    assert pref_resp.status_code == 200
+    assert pref_resp.json()["default_currency"] == "GBP"
+    async with app_instance.state.session_maker() as session:
+        gbp_scan = await _add_staged_scan(
+            session, app_instance, uid_a, slot="base_top", category="t_shirt", formality=2, warmth_weight=1
+        )
+    gbp_wish = await client.post(
+        f"/api/v1/buy-or-not/{gbp_scan.id}/wishlist",
+        headers=ha,
+        json={"name": "GBP Tee", "price_cents": 4500},
+    )
+    assert gbp_wish.status_code == 201, gbp_wish.text
+    assert gbp_wish.json()["currency"] == "GBP"
+    eur_wish = await client.post(
+        f"/api/v1/buy-or-not/{gbp_scan.id}/wishlist",
+        headers=ha,
+        json={"name": "EUR Tee", "price_cents": 4000, "currency": "eur"},
+    )
+    assert eur_wish.status_code == 201, eur_wish.text
+    assert eur_wish.json()["currency"] == "EUR"
+    gbp_promoted = await client.post(
+        f"/api/v1/buy-or-not/{gbp_scan.id}/promote",
+        headers=ha,
+        json={"name": "GBP Tee Owned"},
+    )
+    assert gbp_promoted.status_code == 201, gbp_promoted.text
+    assert gbp_promoted.json()["currency"] == "GBP"
+    garments_by_name = {
+        g["name"]: g for g in (await client.get("/api/v1/garments", headers=ha)).json()
+    }
+    assert garments_by_name["Bought Blazer"]["currency"] == "CAD"
+    assert garments_by_name["GBP Tee Owned"]["currency"] == "GBP"
 
     # Explicit discard removes scan + blobs
     assert (await client.delete(f"/api/v1/scans/{discard_scan.id}", headers=ha)).status_code == 204

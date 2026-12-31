@@ -3,12 +3,12 @@ from datetime import datetime
 from typing import Any
 
 from fastapi import APIRouter, Body, Depends, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.garment import GarmentAttributesPatch, GarmentOut
 from app.core.storage import StorageBackend
-from app.db.models import User
+from app.db.models import DEFAULT_CURRENCY, User, normalize_currency_code
 from app.db.session import get_session
 from app.llm import LLMService
 from app.modules.auth.deps import (
@@ -33,10 +33,17 @@ class BuyOrNotEvaluateIn(BaseModel):
 class WishlistCreateIn(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=160)
     price_cents: int | None = Field(default=None, ge=0)
-    currency: str = Field(default="USD", min_length=3, max_length=3)
+    currency: str | None = Field(default=None, min_length=3, max_length=3)
     source_url: str | None = Field(default=None, max_length=1024)
     notes: str | None = None
     attribute_overrides: GarmentAttributesPatch | None = None
+
+    @field_validator("currency")
+    @classmethod
+    def _validate_currency(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return normalize_currency_code(value)
 
 
 class WishlistItemOut(BaseModel):
@@ -51,7 +58,7 @@ class WishlistItemOut(BaseModel):
     thumb_image_key: str
     source_url: str | None = None
     price_cents: int | None = None
-    currency: str | None = "USD"
+    currency: str | None = DEFAULT_CURRENCY
     verdict_snapshot_json: BuyOrNotVerdict
     notes: str | None = None
     created_at: datetime
@@ -100,7 +107,7 @@ async def save_to_wishlist(
         scan_id,
         name=payload.name if payload else None,
         price_cents=payload.price_cents if payload else None,
-        currency=payload.currency if payload else "USD",
+        currency=payload.currency if payload else None,
         source_url=payload.source_url if payload else None,
         notes=payload.notes if payload else None,
         overrides=payload.attribute_overrides if payload else None,
@@ -120,6 +127,7 @@ async def promote_to_closet(
         scan_id,
         current_user.id,
         overrides=payload,
+        currency=current_user.default_currency,
     )
     return GarmentOut.model_validate(garment)
 

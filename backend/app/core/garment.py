@@ -10,6 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.storage import StorageBackend
+from app.db.models import DEFAULT_CURRENCY
 from app.vision.color_oklch import hex_to_oklch_color
 
 T = TypeVar("T")
@@ -223,6 +224,7 @@ class GarmentOut(BaseModel):
     weather_traits_json: list[str]
     seasons_json: list[str]
     purchase_price_cents: int | None = None
+    currency: str | None = DEFAULT_CURRENCY
     is_available: bool
     status: str
     original_image_key: str

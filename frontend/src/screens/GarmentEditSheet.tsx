@@ -6,7 +6,7 @@ import {
   GarmentRefineStatusBar,
 } from "../components/GarmentAttributeEditor";
 import { Icon } from "../components/Icon";
-import { CutoutWell } from "../components/Primitives";
+import { CutoutWell, DEFAULT_CURRENCY } from "../components/Primitives";
 import {
   buildGarmentPayload,
   buildRefineNotice,
@@ -165,6 +165,7 @@ export function GarmentEditSheet({ garment, onClose }: GarmentEditSheetProps) {
               draft={draft}
               onChange={setDraft}
               disabled={busy}
+              currency={garment.currency ?? state.user?.default_currency ?? DEFAULT_CURRENCY}
             />
           </section>
 

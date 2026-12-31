@@ -10,7 +10,7 @@ import {
   GarmentRefineStatusBar,
 } from "../components/GarmentAttributeEditor";
 import { Icon } from "../components/Icon";
-import { CutoutWell } from "../components/Primitives";
+import { CutoutWell, DEFAULT_CURRENCY } from "../components/Primitives";
 import {
   buildGarmentPayload,
   buildRefineNotice,
@@ -767,6 +767,7 @@ export function ScannerSheet({
                 draft={draft}
                 onChange={setDraft}
                 disabled={refining}
+                currency={state.user?.default_currency ?? DEFAULT_CURRENCY}
               />
             </section>
           </div>

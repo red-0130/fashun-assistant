@@ -32,6 +32,7 @@ async def test_register_login_me_logout(
 ) -> None:
     data = await register_user(client, "Alice@Example.com", display_name="Alice")
     assert data["user"]["email"] == "alice@example.com"
+    assert data["user"]["default_currency"] == "CAD"
     token = data["access_token"]
     assert "access_token" in client.cookies
     assert "csrf_token" in client.cookies
@@ -144,13 +145,14 @@ async def test_patch_me_preferences(client: httpx.AsyncClient) -> None:
     )
     assert no_csrf.status_code == 403
 
-    # Update coordinates and ai_features_enabled with CSRF header
+    # Update coordinates, default_currency, and ai_features_enabled with CSRF header
     resp = await client.patch(
         "/api/v1/auth/me",
         headers={"X-CSRF-Token": csrf},
         json={
             "default_lat": 37.7749,
             "default_lon": -122.4194,
+            "default_currency": "eur",
             "ai_features_enabled": False,
         },
     )
@@ -159,7 +161,17 @@ async def test_patch_me_preferences(client: httpx.AsyncClient) -> None:
     assert body["display_name"] == "Carol"
     assert body["default_lat"] == pytest.approx(37.7749)
     assert body["default_lon"] == pytest.approx(-122.4194)
+    assert body["default_currency"] == "EUR"
     assert body["ai_features_enabled"] is False
+
+    # Invalid / null default_currency -> 422
+    for bad_currency in ("US", "123", None):
+        bad_cur = await client.patch(
+            "/api/v1/auth/me",
+            headers={"X-CSRF-Token": csrf},
+            json={"default_currency": bad_currency},
+        )
+        assert bad_cur.status_code == 422
 
     # Whitespace-only display_name -> 422
     bad_name = await client.patch(
@@ -180,4 +192,5 @@ async def test_patch_me_preferences(client: httpx.AsyncClient) -> None:
     assert renamed["display_name"] == "Caroline"
     assert renamed["default_lat"] == pytest.approx(37.7749)
     assert renamed["default_lon"] == pytest.approx(-122.4194)
+    assert renamed["default_currency"] == "EUR"
     assert renamed["ai_features_enabled"] is False

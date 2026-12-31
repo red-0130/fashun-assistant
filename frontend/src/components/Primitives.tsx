@@ -28,11 +28,34 @@ export function formatCategoryLabel(cat: string): string {
     .join(" ");
 }
 
+export const DEFAULT_CURRENCY = "CAD";
+
+export const SUPPORTED_CURRENCIES = [
+  "CAD",
+  "USD",
+  "EUR",
+  "GBP",
+  "AUD",
+  "NZD",
+  "CHF",
+  "JPY",
+  "CNY",
+  "INR",
+  "MXN",
+  "BRL",
+  "KRW",
+  "SGD",
+  "HKD",
+  "SEK",
+  "NOK",
+  "DKK",
+] as const;
+
 export function formatPrice(cents?: number | null, currency?: string | null): string {
   if (cents == null || !Number.isFinite(cents)) {
     return "";
   }
-  const code = (currency || "USD").toUpperCase();
+  const code = (currency || DEFAULT_CURRENCY).toUpperCase();
   try {
     return new Intl.NumberFormat(undefined, {
       style: "currency",

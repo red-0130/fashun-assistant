@@ -168,5 +168,6 @@ async def commit_scan(
         scan_id,
         current_user.id,
         commit=payload,
+        currency=current_user.default_currency,
     )
     return GarmentOut.model_validate(garment)

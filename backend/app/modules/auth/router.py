@@ -14,7 +14,7 @@ from app.core.security import (
     hash_password,
     verify_password,
 )
-from app.db.models import User, UserLLMConfig
+from app.db.models import DEFAULT_CURRENCY, User, UserLLMConfig, normalize_currency_code
 from app.db.session import get_session
 from app.llm import LLMService
 from app.modules.auth.deps import (
@@ -45,6 +45,7 @@ class UserOut(BaseModel):
     display_name: str
     default_lat: float | None = None
     default_lon: float | None = None
+    default_currency: str = DEFAULT_CURRENCY
     ai_features_enabled: bool
 
     model_config = {"from_attributes": True}
@@ -54,7 +55,15 @@ class UserPatchIn(BaseModel):
     display_name: str | None = Field(default=None, min_length=1, max_length=120)
     default_lat: float | None = Field(default=None, ge=-90.0, le=90.0)
     default_lon: float | None = Field(default=None, ge=-180.0, le=180.0)
+    default_currency: str | None = Field(default=None, min_length=3, max_length=3)
     ai_features_enabled: bool | None = None
+
+    @field_validator("default_currency")
+    @classmethod
+    def _validate_currency(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return normalize_currency_code(value)
 
 
 class AuthOut(BaseModel):
@@ -202,6 +211,10 @@ async def patch_me(
         current_user.default_lat = payload.default_lat
     if "default_lon" in fields:
         current_user.default_lon = payload.default_lon
+    if "default_currency" in fields:
+        if payload.default_currency is None:
+            raise HTTPException(status_code=422, detail="default_currency must not be null")
+        current_user.default_currency = payload.default_currency
     if "ai_features_enabled" in fields:
         if payload.ai_features_enabled is None:
             raise HTTPException(status_code=422, detail="ai_features_enabled must not be null")

@@ -1,6 +1,7 @@
 import { type FormEvent, useCallback, useEffect, useState } from "react";
 import { getErrorMessage } from "../api/port";
 import { Icon } from "../components/Icon";
+import { DEFAULT_CURRENCY, SUPPORTED_CURRENCIES } from "../components/Primitives";
 import { usePwaInstall } from "../utils/pwa";
 import { useWorkspace } from "../workspace/WorkspaceContext";
 
@@ -29,6 +30,9 @@ export function SettingsScreen() {
   // Weather & AI preferences
   const [lat, setLat] = useState(user?.default_lat != null ? String(user.default_lat) : "");
   const [lon, setLon] = useState(user?.default_lon != null ? String(user.default_lon) : "");
+  const [currency, setCurrency] = useState(
+    (user?.default_currency ?? DEFAULT_CURRENCY).toUpperCase(),
+  );
   const [aiEnabled, setAiEnabled] = useState(user?.ai_features_enabled ?? true);
   const [savingPrefs, setSavingPrefs] = useState(false);
   const [prefsMessage, setPrefsMessage] = useState<string | null>(null);
@@ -53,8 +57,9 @@ export function SettingsScreen() {
   useEffect(() => {
     setLat(user?.default_lat != null ? String(user.default_lat) : "");
     setLon(user?.default_lon != null ? String(user.default_lon) : "");
+    setCurrency((user?.default_currency ?? DEFAULT_CURRENCY).toUpperCase());
     setAiEnabled(user?.ai_features_enabled ?? true);
-  }, [user?.default_lat, user?.default_lon, user?.ai_features_enabled]);
+  }, [user?.default_lat, user?.default_lon, user?.default_currency, user?.ai_features_enabled]);
 
   const fetchQuota = useCallback(async () => {
     setLoadingQuota(true);
@@ -128,6 +133,7 @@ export function SettingsScreen() {
       await workspace.updatePreferences({
         default_lat: parsedLat,
         default_lon: parsedLon,
+        default_currency: currency,
         ai_features_enabled: aiEnabled,
       });
       setPrefsMessage("Preferences saved.");
@@ -200,6 +206,10 @@ export function SettingsScreen() {
     !llmStatus.circuit_open &&
     llmStatus.rpd_user_remaining > 0 &&
     llmStatus.rpd_global_remaining > 0;
+
+  const currencyOptions = (SUPPORTED_CURRENCIES as readonly string[]).includes(currency)
+    ? SUPPORTED_CURRENCIES
+    : [currency, ...SUPPORTED_CURRENCIES];
 
   return (
     <section className="flex flex-col gap-4 pb-6">
@@ -330,6 +340,27 @@ export function SettingsScreen() {
               className="min-h-[44px] w-full rounded-xl border border-light-outline bg-light-background px-3 text-sm text-light-on-background focus:border-light-primary focus:outline-none dark:border-dark-outline dark:bg-dark-background dark:text-dark-on-background dark:focus:border-dark-primary"
             />
           </div>
+        </div>
+
+        <div className="mt-4 border-t border-light-outline pt-4 dark:border-dark-outline">
+          <label
+            htmlFor="pref-currency"
+            className="mb-1 block text-xs font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant"
+          >
+            Default Currency
+          </label>
+          <select
+            id="pref-currency"
+            value={currency}
+            onChange={(e) => setCurrency(e.target.value)}
+            className="min-h-[44px] w-full rounded-xl border border-light-outline bg-light-background px-3 text-sm text-light-on-background focus:border-light-primary focus:outline-none dark:border-dark-outline dark:bg-dark-background dark:text-dark-on-background dark:focus:border-dark-primary"
+          >
+            {currencyOptions.map((code) => (
+              <option key={code} value={code}>
+                {code}
+              </option>
+            ))}
+          </select>
         </div>
 
         <div className="mt-4 flex items-center justify-between gap-4 border-t border-light-outline pt-4 dark:border-dark-outline">
