@@ -1,4 +1,5 @@
 import { type FormEvent, useCallback, useEffect, useState } from "react";
+import { version } from "../../package.json";
 import { getErrorMessage } from "../api/port";
 import { Icon } from "../components/Icon";
 import { DEFAULT_CURRENCY, SUPPORTED_CURRENCIES } from "../components/Primitives";
@@ -644,6 +645,10 @@ export function SettingsScreen() {
           <span>Sign Out</span>
         </button>
       </article>
+
+      <p className="text-center text-xs text-light-on-surface-variant dark:text-dark-on-surface-variant">
+        Fashun Assistant v{version}
+      </p>
     </section>
   );
 }

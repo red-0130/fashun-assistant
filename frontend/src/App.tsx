@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { version } from "../package.json";
 import { createHttpBackendPort } from "./api/port";
 import { BrandBadge } from "./components/BrandMark";
 import { Icon } from "./components/Icon";
@@ -209,6 +210,9 @@ function AppShell({ initialTab }: { initialTab?: Tab }) {
           <BrandBadge size="md" />
           <span className="font-headline text-base font-semibold tracking-tight text-light-on-surface dark:text-dark-on-surface">
             Fashun
+          </span>
+          <span className="ml-auto text-[11px] font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant">
+            v{version}
           </span>
         </div>
 

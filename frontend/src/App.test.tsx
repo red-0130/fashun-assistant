@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { version } from "../package.json";
 import { renderToStaticMarkup } from "react-dom/server";
 import { App } from "./App";
 import { createInMemoryBackendPort } from "./api/memoryPort";
@@ -439,5 +440,32 @@ describe("Garment edit and delete-move", () => {
       </WorkspaceProvider>,
     );
     expect(editHtml).toContain("Price (optional, EUR)");
+  });
+
+  test("renders app version v1.0.0 in desktop App sidebar and SettingsScreen footer", () => {
+    expect(version).toBe("1.0.0");
+    const user: User = {
+      id: "u-1",
+      email: "alex@example.com",
+      display_name: "Alex Morgan",
+      default_lat: null,
+      default_lon: null,
+      default_currency: "CAD",
+      ai_features_enabled: true,
+    };
+    const ws = createWardrobeWorkspace(
+      createInMemoryBackendPort({ user, garments: [sampleGarment] }),
+      { user, booting: false, garments: [sampleGarment] },
+    );
+
+    const appHtml = renderToStaticMarkup(<App workspace={ws} initialTab="closet" />);
+    expect(appHtml).toContain(`v${version}`);
+
+    const settingsHtml = renderToStaticMarkup(
+      <WorkspaceProvider workspace={ws}>
+        <SettingsScreen />
+      </WorkspaceProvider>,
+    );
+    expect(settingsHtml).toContain(`Fashun Assistant v${version}`);
   });
 });
