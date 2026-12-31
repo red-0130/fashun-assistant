@@ -144,12 +144,12 @@ class VisionRuntime:
             return None
         with self._lock:
             if self._tokenizer is None:
-                from tokenizers import Tokenizer
+                from tokenizers import Padding, Tokenizer, Truncation
 
                 tokenizer = Tokenizer.from_file(tok_path)
-                tokenizer.enable_truncation(max_length=77)
-                tokenizer.enable_padding(length=77, pad_id=0)
-                self._tokenizer = tokenizer
+                tokenizer.truncation = Truncation(max_length=77)
+                tokenizer.padding = Padding(length=77, pad_id=0)
+                self._tokenizer = tokenizer.compile()
             tokenizer = self._tokenizer
         return session, tokenizer
 

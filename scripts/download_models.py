@@ -154,7 +154,7 @@ def compile_prompt_banks(dest_dir: Path) -> Path:
     text_model = dest_dir / "fashionclip_text.onnx"
     out_path = dest_dir / "prompt_banks.npz"
 
-    tokenizer = Tokenizer.from_file(str(tok_path))
+    tokenizer = Tokenizer.from_file(str(tok_path)).compile()
     sess = ort.InferenceSession(str(text_model), providers=["CPUExecutionProvider"])
 
     cat_embs = _encode_labels(sess, tokenizer, CATEGORY_LABELS)
