@@ -443,8 +443,8 @@ describe("Garment edit and delete-move", () => {
     expect(editHtml).toContain("Price (optional, EUR)");
   });
 
-  test("renders app version v1.1.0 in desktop App sidebar and SettingsScreen footer", () => {
-    expect(version).toBe("1.1.0");
+  test("renders app version v1.1.1 in desktop App sidebar and SettingsScreen footer", () => {
+    expect(version).toBe("1.1.1");
     const user: User = {
       id: "u-1",
       email: "alex@example.com",
