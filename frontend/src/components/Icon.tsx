@@ -30,6 +30,7 @@ export type IconName =
   | "logout"
   | "wifi_off"
   | "upload"
+  | "tune"
   | "link";
 
 interface IconProps {
@@ -209,6 +210,15 @@ function renderPaths(name: IconName, filled: boolean): ReactNode {
         <>
           <path d="M12 15V4M7.5 8.5L12 4l4.5 4.5" />
           <path d="M5 19h14" />
+        </>
+      );
+    case "tune":
+      return (
+        <>
+          <path d="M4 6h16M4 12h16M4 18h16" />
+          <circle cx="9" cy="6" r="2" fill="currentColor" />
+          <circle cx="15" cy="12" r="2" fill="currentColor" />
+          <circle cx="10" cy="18" r="2" fill="currentColor" />
         </>
       );
     case "link":

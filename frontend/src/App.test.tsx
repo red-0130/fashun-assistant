@@ -15,7 +15,7 @@ import { AuthScreen } from "./screens/AuthScreen";
 import { ClosetScreen } from "./screens/ClosetScreen";
 import { GarmentEditSheet } from "./screens/GarmentEditSheet";
 import { SettingsScreen } from "./screens/SettingsScreen";
-import { StyleMeScreen } from "./screens/StyleMeScreen";
+import { countModifiedConditions, StyleMeScreen } from "./screens/StyleMeScreen";
 import {
   buildGarmentPayload,
   diffRefinedAttributes,
@@ -572,5 +572,160 @@ describe("StyleMeScreen weather pill display", () => {
     );
     expect(html).toContain("20°C");
     expect(html).not.toContain("11°C");
+  });
+});
+
+describe("StyleMeScreen header and compact filters", () => {
+  const schemas: ConditionUISchema[] = [
+    {
+      condition_id: "weather",
+      title: "Weather",
+      icon: "sunny",
+      json_schema: { type: "object", properties: {} },
+      default_value: { mode: "preset", temp_c: 10, precip: "none", windy: false },
+    },
+    {
+      condition_id: "availability",
+      title: "Availability",
+      icon: "check",
+      json_schema: {
+        type: "object",
+        properties: { only_clean: { type: "boolean", default: true } },
+      },
+      default_value: { only_clean: true },
+    },
+    {
+      condition_id: "event_type",
+      title: "Event",
+      icon: "calendar",
+      json_schema: {
+        type: "object",
+        properties: {
+          event: {
+            type: "string",
+            enum: ["casual", "smart_casual", "formal"],
+            default: "casual",
+          },
+        },
+      },
+      default_value: { event: "casual" },
+    },
+    {
+      condition_id: "mood",
+      title: "Mood",
+      icon: "sparkles",
+      json_schema: {
+        type: "object",
+        properties: {
+          mood: {
+            type: "string",
+            enum: ["minimalist", "bold", "cozy"],
+            default: "minimalist",
+          },
+        },
+      },
+      default_value: { mood: "minimalist" },
+    },
+    {
+      condition_id: "color_harmony",
+      title: "Color Harmony",
+      icon: "palette",
+      json_schema: {
+        type: "object",
+        properties: {
+          mode: {
+            type: "string",
+            enum: ["auto", "monochrome", "analogous"],
+            default: "auto",
+          },
+        },
+      },
+      default_value: { mode: "auto" },
+    },
+  ];
+
+  test("renders header weather pill, unified Generate button, compact quick-bar, and hides extra filters by default", () => {
+    const ws = createWardrobeWorkspace(createInMemoryBackendPort({ conditions: schemas }), {
+      booting: false,
+      conditions: schemas,
+      styleMeConditions: {
+        weather: { mode: "preset", temp_c: 10, precip: "none", windy: false },
+        availability: { only_clean: true },
+        event_type: { event: "smart_casual" },
+        mood: { mood: "minimalist" },
+        color_harmony: { mode: "auto" },
+      },
+    });
+
+    const html = renderToStaticMarkup(
+      <WorkspaceProvider workspace={ws}>
+        <StyleMeScreen onOpenSettings={() => {}} />
+      </WorkspaceProvider>,
+    );
+
+    expect(html).toContain(">Style Me</h1>");
+    expect(html).toContain("Weather-aware, deterministic outfits from your closet");
+    expect(html).toContain("10°C");
+    expect(html).toContain("Generate");
+    expect(html).not.toContain(">Apply</button>");
+    expect(html).toContain("Clean-only");
+    expect(html).toContain('aria-label="Event"');
+    expect(html).toContain("Smart Casual");
+    expect(html).not.toContain("Event:");
+    expect(html).toContain("Filters");
+    expect(html).not.toContain('aria-label="Mood mood"');
+    expect(html).not.toContain('aria-label="Color Harmony mode"');
+    expect(html).toContain('aria-expanded="false"');
+  });
+
+  test("countModifiedConditions tracks non-default hidden filters and renders badge count on Filters button", () => {
+    const hiddenSchemas = schemas.filter(
+      (s) =>
+        s.condition_id !== "weather" &&
+        s.condition_id !== "availability" &&
+        s.condition_id !== "event_type",
+    );
+
+    expect(
+      countModifiedConditions(hiddenSchemas, {
+        mood: { mood: "minimalist" },
+        color_harmony: { mode: "auto" },
+      }),
+    ).toBe(0);
+
+    expect(
+      countModifiedConditions(hiddenSchemas, {
+        mood: { mood: "cozy" },
+        color_harmony: { mode: "auto" },
+      }),
+    ).toBe(1);
+
+    expect(
+      countModifiedConditions(hiddenSchemas, {
+        mood: { mood: "cozy" },
+        color_harmony: { mode: "monochrome" },
+      }),
+    ).toBe(2);
+
+    const ws = createWardrobeWorkspace(createInMemoryBackendPort({ conditions: schemas }), {
+      booting: false,
+      conditions: schemas,
+      styleMeConditions: {
+        weather: { mode: "preset", temp_c: 10, precip: "none", windy: false },
+        availability: { only_clean: true },
+        event_type: { event: "smart_casual" },
+        mood: { mood: "cozy" },
+        color_harmony: { mode: "monochrome" },
+      },
+    });
+
+    const html = renderToStaticMarkup(
+      <WorkspaceProvider workspace={ws}>
+        <StyleMeScreen onOpenSettings={() => {}} />
+      </WorkspaceProvider>,
+    );
+
+    expect(html).toContain("<span>Filters</span><span");
+    expect(html).toContain(">2</span>");
   });
 });

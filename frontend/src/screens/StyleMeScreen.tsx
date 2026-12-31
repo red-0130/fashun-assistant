@@ -45,6 +45,33 @@ function getObjectRecord(val: unknown): Record<string, unknown> {
     : {};
 }
 
+export function countModifiedConditions(
+  schemas: ConditionUISchema[],
+  conditions: Record<string, Record<string, unknown>>,
+): number {
+  const defaults = buildDefaultStyleMeConditions(schemas);
+  let count = 0;
+  for (const schema of schemas) {
+    const cid = schema.condition_id;
+    const props = getObjectRecord(getObjectRecord(schema.json_schema).properties);
+    const defaultValues = defaults[cid] ?? {};
+    const currentValues = conditions[cid] ?? {};
+    const keys = new Set([...Object.keys(props), ...Object.keys(defaultValues)]);
+    const modified = Array.from(keys).some((key) => {
+      const prop = getObjectRecord(props[key]);
+      const enumVals = Array.isArray(prop.enum) ? prop.enum : null;
+      const fallback = prop.default !== undefined ? prop.default : enumVals?.[0];
+      const base = defaultValues[key] !== undefined ? defaultValues[key] : fallback;
+      const curr = currentValues[key];
+      if (curr === undefined) return false;
+      if (Object.is(curr, base)) return false;
+      return JSON.stringify(curr) !== JSON.stringify(base);
+    });
+    if (modified) count += 1;
+  }
+  return count;
+}
+
 export function StyleMeScreen({ onOpenSettings }: StyleMeScreenProps) {
   const { workspace, state } = useWorkspace();
   const {
@@ -64,6 +91,7 @@ export function StyleMeScreen({ onOpenSettings }: StyleMeScreenProps) {
     [schemas, styleMeConditions],
   );
   const [weatherOpen, setWeatherOpen] = useState(false);
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const [locating, setLocating] = useState(false);
   const [locationError, setLocationError] = useState<string | null>(null);
 
@@ -84,6 +112,16 @@ export function StyleMeScreen({ onOpenSettings }: StyleMeScreenProps) {
 
   const initializedRef = useRef(schemas.length > 0);
   const generateSeqRef = useRef(0);
+  const debounceTimerRef = useRef<number | null>(null);
+
+  const clearPendingGenerate = useCallback(() => {
+    if (debounceTimerRef.current !== null) {
+      window.clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => clearPendingGenerate, [clearPendingGenerate]);
 
   // Load schema-driven conditions once (cached in workspace)
   useEffect(() => {
@@ -113,18 +151,9 @@ export function StyleMeScreen({ onOpenSettings }: StyleMeScreenProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [schemas, workspace]);
 
-  const updateConditionField = (conditionId: string, key: string, value: unknown) => {
-    workspace.setStyleMeConditions({
-      ...conditions,
-      [conditionId]: {
-        ...(conditions[conditionId] ?? {}),
-        [key]: value,
-      },
-    });
-  };
-
   const generate = useCallback(
     async (overrideConditions?: Record<string, Record<string, unknown>>) => {
+      clearPendingGenerate();
       if (garments.length === 0) return;
       const seq = ++generateSeqRef.current;
       setError(null);
@@ -151,8 +180,40 @@ export function StyleMeScreen({ onOpenSettings }: StyleMeScreenProps) {
         }
       }
     },
-    [anchors, conditions, garments.length, workspace],
+    [anchors, clearPendingGenerate, conditions, garments.length, workspace],
   );
+
+  const scheduleGenerate = useCallback(
+    (nextConditions: Record<string, Record<string, unknown>>, immediate: boolean) => {
+      clearPendingGenerate();
+      if (immediate) {
+        void generate(nextConditions);
+        return;
+      }
+      debounceTimerRef.current = window.setTimeout(() => {
+        debounceTimerRef.current = null;
+        void generate(nextConditions);
+      }, 250);
+    },
+    [clearPendingGenerate, generate],
+  );
+
+  const updateConditionField = (
+    conditionId: string,
+    key: string,
+    value: unknown,
+    options?: { debounce?: boolean },
+  ) => {
+    const next: Record<string, Record<string, unknown>> = {
+      ...conditions,
+      [conditionId]: {
+        ...(conditions[conditionId] ?? {}),
+        [key]: value,
+      },
+    };
+    workspace.setStyleMeConditions(next);
+    scheduleGenerate(next, !options?.debounce);
+  };
 
   // Auto-generate when conditions initialized or anchors/garments change
   const anchorKey = useMemo(() => anchors.map((a) => a.id).join(","), [anchors]);
@@ -165,10 +226,13 @@ export function StyleMeScreen({ onOpenSettings }: StyleMeScreenProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [anchorKey, garments.length, schemas.length]);
 
-  const handleParsePrompt = async (e: React.FormEvent) => {
+  const handlePromptSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = prompt.trim();
-    if (!trimmed) return;
+    if (!trimmed) {
+      void generate();
+      return;
+    }
     setError(null);
     setParsingPrompt(true);
     try {
@@ -298,7 +362,7 @@ export function StyleMeScreen({ onOpenSettings }: StyleMeScreenProps) {
       },
     };
     workspace.setStyleMeConditions(next);
-    void generate(next);
+    scheduleGenerate(next, true);
   };
 
   const handleUseCurrentLocation = () => {
@@ -338,66 +402,59 @@ export function StyleMeScreen({ onOpenSettings }: StyleMeScreenProps) {
     );
   };
 
+  const weatherSchema = schemas.find((s) => s.condition_id === "weather");
+  const availabilitySchema = schemas.find((s) => s.condition_id === "availability");
+  const eventSchema = schemas.find((s) => s.condition_id === "event_type");
+  const otherSchemas = useMemo(
+    () =>
+      schemas.filter(
+        (s) =>
+          s.condition_id !== "weather" &&
+          s.condition_id !== "availability" &&
+          s.condition_id !== "event_type",
+      ),
+    [schemas],
+  );
+  const activeOtherFilterCount = useMemo(
+    () => countModifiedConditions(otherSchemas, conditions),
+    [conditions, otherSchemas],
+  );
+
+  const toggleWeatherPanel = () => {
+    setWeatherOpen((prev) => {
+      const next = !prev;
+      if (next) setFiltersOpen(false);
+      return next;
+    });
+  };
+
+  const toggleFiltersPanel = () => {
+    setFiltersOpen((prev) => {
+      const next = !prev;
+      if (next) setWeatherOpen(false);
+      return next;
+    });
+  };
+
   const availabilityCond = conditions.availability ?? {};
   const onlyClean = availabilityCond.only_clean !== false;
+
+  const eventProps = eventSchema
+    ? getObjectRecord(getObjectRecord(eventSchema.json_schema).properties)
+    : {};
+  const eventProp = getObjectRecord(eventProps.event);
+  const eventEnumVals = Array.isArray(eventProp.enum) ? eventProp.enum : null;
+  const eventValues = eventSchema ? (conditions[eventSchema.condition_id] ?? {}) : {};
+  const currentEventVal = String(
+    eventValues.event ?? eventProp.default ?? eventEnumVals?.[0] ?? "",
+  );
 
   const renderConditionControl = (schema: ConditionUISchema) => {
     const cid = schema.condition_id;
     const props = getObjectRecord(getObjectRecord(schema.json_schema).properties);
     const values = conditions[cid] ?? {};
 
-    if (cid === "weather") {
-      return (
-        <div key={cid} className="relative">
-          <button
-            type="button"
-            onClick={() => setWeatherOpen((o) => !o)}
-            className="flex min-h-[44px] items-center gap-1.5 rounded-full border border-light-outline bg-light-surface px-3.5 text-xs font-semibold text-light-on-surface dark:border-dark-outline dark:bg-dark-surface dark:text-dark-on-surface"
-          >
-            <Icon
-              name={
-                displayPrecip === "snow"
-                  ? "ac_unit"
-                  : displayPrecip === "rain"
-                    ? "rainy"
-                    : "sunny"
-              }
-              className="h-4 w-4"
-            />
-            <span className="tabular-nums">{Math.round(displayTemp)}°C</span>
-            {displayPrecip !== "none" ? (
-              <span className="capitalize">· {displayPrecip}</span>
-            ) : null}
-            {displayWindy ? <span>· Windy</span> : null}
-            <Icon
-              name={weatherOpen ? "expand_less" : "expand_more"}
-              className="h-4 w-4"
-            />
-          </button>
-        </div>
-      );
-    }
-
-    if (cid === "availability") {
-      return (
-        <button
-          key={cid}
-          type="button"
-          aria-pressed={onlyClean}
-          onClick={() => updateConditionField(cid, "only_clean", !onlyClean)}
-          className={`flex min-h-[44px] items-center gap-1.5 rounded-full border px-3.5 text-xs font-semibold transition ${
-            onlyClean
-              ? "border-light-primary bg-light-primary text-light-on-primary dark:border-dark-primary dark:bg-dark-primary dark:text-dark-on-primary"
-              : "border-light-outline bg-light-surface text-light-on-surface dark:border-dark-outline dark:bg-dark-surface dark:text-dark-on-surface"
-          }`}
-        >
-          <Icon name="check" className="h-4 w-4" />
-          Clean-only
-        </button>
-      );
-    }
-
-    // Specialized compact select for single-enum plugins (event_type, mood, color_harmony) & generic fallback
+    // Specialized compact select for single-enum plugins (mood, color_harmony) & generic fallback
     return (
       <div key={cid} className="flex flex-wrap items-center gap-1.5">
         {Object.entries(props).map(([propKey, rawProp]) => {
@@ -467,6 +524,7 @@ export function StyleMeScreen({ onOpenSettings }: StyleMeScreenProps) {
                       cid,
                       propKey,
                       e.target.value === "" ? undefined : Number(e.target.value),
+                      { debounce: true },
                     )
                   }
                   className="w-16 bg-transparent font-semibold tabular-nums focus:outline-none"
@@ -486,7 +544,9 @@ export function StyleMeScreen({ onOpenSettings }: StyleMeScreenProps) {
               <input
                 type="text"
                 value={typeof currentVal === "string" ? currentVal : ""}
-                onChange={(e) => updateConditionField(cid, propKey, e.target.value)}
+                onChange={(e) =>
+                  updateConditionField(cid, propKey, e.target.value, { debounce: true })
+                }
                 className="w-24 bg-transparent font-semibold focus:outline-none"
               />
             </label>
@@ -500,14 +560,44 @@ export function StyleMeScreen({ onOpenSettings }: StyleMeScreenProps) {
     <div className="mx-auto flex w-full max-w-2xl flex-col gap-4 px-4 pb-28 pt-4">
       {/* Header */}
       <header className="space-y-2">
-        <div className="flex items-center justify-between gap-2">
-          <div>
+        <div className="space-y-1">
+          <div className="flex items-center justify-between gap-2">
             <h1 className="font-headline text-2xl font-semibold tracking-tight">Style Me</h1>
-            <p className="text-xs text-light-on-surface-variant dark:text-dark-on-surface-variant">
-              Weather-aware, deterministic outfits from your closet
-            </p>
+            <div className="flex shrink-0 items-center gap-1.5">
+              {throttled ? <ThrottlePill onClick={onOpenSettings} /> : null}
+              {weatherSchema ? (
+                <button
+                  type="button"
+                  aria-expanded={weatherOpen}
+                  onClick={toggleWeatherPanel}
+                  className={`flex min-h-[36px] items-center gap-1.5 rounded-full border px-3 text-xs font-semibold transition ${
+                    weatherOpen
+                      ? "border-light-primary bg-light-cutout-well text-light-on-surface dark:border-dark-primary dark:bg-dark-cutout-well dark:text-dark-on-surface"
+                      : "border-light-outline bg-light-surface text-light-on-surface dark:border-dark-outline dark:bg-dark-surface dark:text-dark-on-surface"
+                  }`}
+                >
+                  <Icon
+                    name={
+                      displayPrecip === "snow"
+                        ? "ac_unit"
+                        : displayPrecip === "rain"
+                          ? "rainy"
+                          : "sunny"
+                    }
+                    className="h-4 w-4"
+                  />
+                  <span className="tabular-nums">{Math.round(displayTemp)}°C</span>
+                  {displayPrecip !== "none" ? (
+                    <span className="capitalize">· {displayPrecip}</span>
+                  ) : null}
+                  {displayWindy ? <span>· Windy</span> : null}
+                </button>
+              ) : null}
+            </div>
           </div>
-          {throttled ? <ThrottlePill onClick={onOpenSettings} /> : null}
+          <p className="text-xs text-light-on-surface-variant dark:text-dark-on-surface-variant">
+            Weather-aware, deterministic outfits from your closet
+          </p>
         </div>
 
         {/* Dismissible anchor pills */}
@@ -543,161 +633,230 @@ export function StyleMeScreen({ onOpenSettings }: StyleMeScreenProps) {
         ) : null}
       </header>
 
-      {/* Prompt bar */}
-      <form onSubmit={(e) => void handleParsePrompt(e)} className="flex gap-2">
-        <div className="relative flex-1">
-          <input
-            type="text"
-            value={prompt}
-            onChange={(e) => setPrompt(e.target.value)}
-            placeholder='Try "rainy smart casual dinner in Tokyo"'
-            className="min-h-[48px] w-full rounded-2xl border border-light-outline bg-light-surface pl-4 pr-3 text-sm text-light-on-surface placeholder:text-light-on-surface-variant focus:outline-none focus:ring-2 focus:ring-light-primary dark:border-dark-outline dark:bg-dark-surface dark:text-dark-on-surface dark:placeholder:text-dark-on-surface-variant dark:focus:ring-dark-primary"
-          />
-        </div>
-        <button
-          type="submit"
-          disabled={parsingPrompt || !prompt.trim()}
-          className="flex min-h-[48px] shrink-0 items-center justify-center gap-1.5 rounded-2xl bg-light-primary px-4 text-xs font-semibold text-light-on-primary disabled:opacity-50 dark:bg-dark-primary dark:text-dark-on-primary"
-        >
-          <Icon name="auto_awesome" className="h-4 w-4" />
-          {parsingPrompt ? "Parsing…" : "Apply"}
-        </button>
-      </form>
-
-      {/* Schema-driven Condition Bar */}
-      <section className="space-y-2">
-        <div className="flex flex-wrap items-center gap-2">
-          {schemas.map(renderConditionControl)}
-          <button
-            type="button"
-            disabled={generating || garments.length === 0}
-            onClick={() => void generate()}
-            className="flex min-h-[44px] items-center gap-1.5 rounded-full bg-light-primary px-4 text-xs font-semibold text-light-on-primary disabled:opacity-50 dark:bg-dark-primary dark:text-dark-on-primary"
-          >
-            <Icon name="refresh" className={`h-4 w-4 ${generating ? "animate-spin" : ""}`} />
-            {generating ? "Styling…" : "Generate"}
-          </button>
-        </div>
-
-        {/* Weather popover */}
-        {weatherOpen ? (
-          <div className="space-y-3 rounded-2xl border border-light-outline bg-light-surface p-4 shadow-sm dark:border-dark-outline dark:bg-dark-surface">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold uppercase tracking-wide text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                Weather Controls
-              </span>
-              <div className="inline-flex rounded-xl border border-light-outline bg-light-cutout-well p-1 dark:border-dark-outline dark:bg-dark-background">
-                {(["preset", "live"] as const).map((m) => (
-                  <button
-                    key={m}
-                    type="button"
-                    onClick={() => handleWeatherModeChange(m)}
-                    className={`min-h-[36px] rounded-lg px-3 text-xs font-semibold capitalize ${
-                      weatherMode === m
-                        ? "bg-light-surface text-light-on-surface shadow-sm dark:bg-dark-surface dark:text-dark-on-surface"
-                        : "text-light-on-surface-variant dark:text-dark-on-surface-variant"
-                    }`}
-                  >
-                    {m}
-                  </button>
-                ))}
-              </div>
+      {/* Weather controls panel */}
+      {weatherOpen ? (
+        <div className="space-y-3 rounded-2xl border border-light-outline bg-light-surface p-4 shadow-sm dark:border-dark-outline dark:bg-dark-surface">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold uppercase tracking-wide text-light-on-surface-variant dark:text-dark-on-surface-variant">
+              Weather Controls
+            </span>
+            <div className="inline-flex rounded-xl border border-light-outline bg-light-cutout-well p-1 dark:border-dark-outline dark:bg-dark-background">
+              {(["preset", "live"] as const).map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => handleWeatherModeChange(m)}
+                  className={`min-h-[36px] rounded-lg px-3 text-xs font-semibold capitalize ${
+                    weatherMode === m
+                      ? "bg-light-surface text-light-on-surface shadow-sm dark:bg-dark-surface dark:text-dark-on-surface"
+                      : "text-light-on-surface-variant dark:text-dark-on-surface-variant"
+                  }`}
+                >
+                  {m}
+                </button>
+              ))}
             </div>
+          </div>
 
-            {weatherMode === "preset" ? (
-              <>
-                <label className="block space-y-1">
-                  <div className="flex justify-between text-xs">
-                    <span>Temperature</span>
-                    <span className="font-mono font-semibold tabular-nums">
-                      {Math.round(presetTemp)}°C
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    min={-10}
-                    max={40}
-                    step={1}
-                    value={presetTemp}
-                    onChange={(e) =>
-                      updateConditionField("weather", "temp_c", Number(e.target.value))
-                    }
-                    className="h-11 w-full accent-stone-900 dark:accent-stone-100"
-                  />
-                </label>
+          {weatherMode === "preset" ? (
+            <>
+              <label className="block space-y-1">
+                <div className="flex justify-between text-xs">
+                  <span>Temperature</span>
+                  <span className="font-mono font-semibold tabular-nums">
+                    {Math.round(presetTemp)}°C
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={-10}
+                  max={40}
+                  step={1}
+                  value={presetTemp}
+                  onChange={(e) =>
+                    updateConditionField("weather", "temp_c", Number(e.target.value), {
+                      debounce: true,
+                    })
+                  }
+                  className="h-11 w-full accent-stone-900 dark:accent-stone-100"
+                />
+              </label>
 
-                <div className="flex flex-wrap items-center gap-2">
-                  {(["none", "rain", "snow"] as const).map((p) => (
-                    <button
-                      key={p}
-                      type="button"
-                      aria-pressed={presetPrecip === p}
-                      onClick={() => updateConditionField("weather", "precip", p)}
-                      className={`min-h-[44px] rounded-full border px-3.5 text-xs font-semibold capitalize ${
-                        presetPrecip === p
-                          ? "border-light-primary bg-light-primary text-light-on-primary dark:border-dark-primary dark:bg-dark-primary dark:text-dark-on-primary"
-                          : "border-light-outline bg-light-background text-light-on-surface dark:border-dark-outline dark:bg-dark-background dark:text-dark-on-surface"
-                      }`}
-                    >
-                      {p}
-                    </button>
-                  ))}
+              <div className="flex flex-wrap items-center gap-2">
+                {(["none", "rain", "snow"] as const).map((p) => (
                   <button
+                    key={p}
                     type="button"
-                    aria-pressed={presetWindy}
-                    onClick={() => updateConditionField("weather", "windy", !presetWindy)}
-                    className={`min-h-[44px] rounded-full border px-3.5 text-xs font-semibold ${
-                      presetWindy
+                    aria-pressed={presetPrecip === p}
+                    onClick={() => updateConditionField("weather", "precip", p)}
+                    className={`min-h-[44px] rounded-full border px-3.5 text-xs font-semibold capitalize ${
+                      presetPrecip === p
                         ? "border-light-primary bg-light-primary text-light-on-primary dark:border-dark-primary dark:bg-dark-primary dark:text-dark-on-primary"
                         : "border-light-outline bg-light-background text-light-on-surface dark:border-dark-outline dark:bg-dark-background dark:text-dark-on-surface"
                     }`}
                   >
-                    Windy
+                    {p}
                   </button>
-                </div>
-              </>
-            ) : (
-              <div className="space-y-2.5">
-                {!hasSavedCoords ? (
-                  <p className="text-xs text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                    Home coordinates aren&apos;t configured yet. Currently using preset fallback ({Math.round(presetTemp)}°C).
-                  </p>
-                ) : isLiveFallback ? (
-                  <p className="text-xs text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                    Live weather is temporarily unavailable. Currently using preset fallback ({Math.round(presetTemp)}°C).
-                  </p>
-                ) : (
-                  <p className="text-xs text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                    Live weather uses your saved home coordinates from Settings.
-                  </p>
-                )}
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    disabled={locating}
-                    onClick={() => void handleUseCurrentLocation()}
-                    className="min-h-[40px] rounded-xl bg-light-primary px-3.5 text-xs font-semibold text-light-on-primary disabled:opacity-50 dark:bg-dark-primary dark:text-dark-on-primary"
-                  >
-                    {locating ? "Locating…" : "Use current location"}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={onOpenSettings}
-                    className="min-h-[40px] rounded-xl border border-light-outline bg-light-background px-3.5 text-xs font-semibold text-light-on-surface dark:border-dark-outline dark:bg-dark-background dark:text-dark-on-surface"
-                  >
-                    Open Settings
-                  </button>
-                </div>
-                {locationError ? (
-                  <p className="text-xs text-light-on-error-container dark:text-dark-on-error-container">
-                    {locationError}
-                  </p>
-                ) : null}
+                ))}
+                <button
+                  type="button"
+                  aria-pressed={presetWindy}
+                  onClick={() => updateConditionField("weather", "windy", !presetWindy)}
+                  className={`min-h-[44px] rounded-full border px-3.5 text-xs font-semibold ${
+                    presetWindy
+                      ? "border-light-primary bg-light-primary text-light-on-primary dark:border-dark-primary dark:bg-dark-primary dark:text-dark-on-primary"
+                      : "border-light-outline bg-light-background text-light-on-surface dark:border-dark-outline dark:bg-dark-background dark:text-dark-on-surface"
+                  }`}
+                >
+                  Windy
+                </button>
               </div>
-            )}
+            </>
+          ) : (
+            <div className="space-y-2.5">
+              {!hasSavedCoords ? (
+                <p className="text-xs text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  Home coordinates aren&apos;t configured yet. Currently using preset fallback ({Math.round(presetTemp)}°C).
+                </p>
+              ) : isLiveFallback ? (
+                <p className="text-xs text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  Live weather is temporarily unavailable. Currently using preset fallback ({Math.round(presetTemp)}°C).
+                </p>
+              ) : (
+                <p className="text-xs text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  Live weather uses your saved home coordinates from Settings.
+                </p>
+              )}
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={locating}
+                  onClick={() => void handleUseCurrentLocation()}
+                  className="min-h-[40px] rounded-xl bg-light-primary px-3.5 text-xs font-semibold text-light-on-primary disabled:opacity-50 dark:bg-dark-primary dark:text-dark-on-primary"
+                >
+                  {locating ? "Locating…" : "Use current location"}
+                </button>
+                <button
+                  type="button"
+                  onClick={onOpenSettings}
+                  className="min-h-[40px] rounded-xl border border-light-outline bg-light-background px-3.5 text-xs font-semibold text-light-on-surface dark:border-dark-outline dark:bg-dark-background dark:text-dark-on-surface"
+                >
+                  Open Settings
+                </button>
+              </div>
+              {locationError ? (
+                <p className="text-xs text-light-on-error-container dark:text-dark-on-error-container">
+                  {locationError}
+                </p>
+              ) : null}
+            </div>
+          )}
+        </div>
+      ) : null}
+
+      {/* Unified prompt / generate bar */}
+      <form
+        onSubmit={(e) => void handlePromptSubmit(e)}
+        className="flex items-center gap-2 rounded-2xl border border-light-outline bg-light-surface p-1.5 pl-3.5 shadow-sm focus-within:ring-2 focus-within:ring-light-primary dark:border-dark-outline dark:bg-dark-surface dark:focus-within:ring-dark-primary"
+      >
+        <Icon
+          name="search"
+          className="h-4 w-4 shrink-0 text-light-on-surface-variant dark:text-dark-on-surface-variant"
+        />
+        <input
+          type="text"
+          value={prompt}
+          onChange={(e) => setPrompt(e.target.value)}
+          placeholder='Try "rainy smart casual dinner in Tokyo"'
+          className="min-w-0 flex-1 bg-transparent text-sm text-light-on-surface placeholder:text-light-on-surface-variant focus:outline-none dark:text-dark-on-surface dark:placeholder:text-dark-on-surface-variant"
+        />
+        <button
+          type="submit"
+          disabled={parsingPrompt || generating || (!prompt.trim() && garments.length === 0)}
+          className="flex min-h-[40px] shrink-0 items-center justify-center gap-1.5 rounded-xl bg-light-primary px-3.5 text-xs font-semibold text-light-on-primary disabled:opacity-50 dark:bg-dark-primary dark:text-dark-on-primary"
+        >
+          <Icon name="auto_awesome" className="h-4 w-4" />
+          {parsingPrompt ? "Parsing…" : generating ? "Styling…" : "Generate"}
+        </button>
+      </form>
+
+      {/* Compact filter quick-bar & collapsible extra filters */}
+      {availabilitySchema || eventSchema || otherSchemas.length > 0 ? (
+        <section className="space-y-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {availabilitySchema ? (
+              <button
+                type="button"
+                aria-pressed={onlyClean}
+                onClick={() => updateConditionField("availability", "only_clean", !onlyClean)}
+                className={`flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-full border px-4 text-xs font-semibold transition ${
+                  onlyClean
+                    ? "border-light-primary bg-light-primary text-light-on-primary dark:border-dark-primary dark:bg-dark-primary dark:text-dark-on-primary"
+                    : "border-light-outline bg-light-surface text-light-on-surface dark:border-dark-outline dark:bg-dark-surface dark:text-dark-on-surface"
+                }`}
+              >
+                <Icon name="check" className="h-4 w-4" />
+                Clean-only
+              </button>
+            ) : null}
+
+            {eventSchema && eventEnumVals ? (
+              <div className="relative flex min-h-[44px] min-w-0 flex-1 items-center rounded-full border border-light-outline bg-light-surface dark:border-dark-outline dark:bg-dark-surface sm:flex-none">
+                <select
+                  aria-label="Event"
+                  value={currentEventVal}
+                  onChange={(e) =>
+                    updateConditionField(eventSchema.condition_id, "event", e.target.value)
+                  }
+                  className="h-full min-h-[44px] w-full appearance-none rounded-full bg-transparent pl-4 pr-9 text-xs font-semibold text-light-on-surface focus:outline-none dark:text-dark-on-surface"
+                >
+                  {eventEnumVals.map((ev) => (
+                    <option key={String(ev)} value={String(ev)}>
+                      {formatEnumLabel(String(ev))}
+                    </option>
+                  ))}
+                </select>
+                <Icon
+                  name="expand_more"
+                  className="pointer-events-none absolute right-3 h-4 w-4 text-light-on-surface-variant dark:text-dark-on-surface-variant"
+                />
+              </div>
+            ) : null}
+
+            {otherSchemas.length > 0 ? (
+              <button
+                type="button"
+                aria-expanded={filtersOpen}
+                onClick={toggleFiltersPanel}
+                className={`flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-xl border px-3.5 text-xs font-semibold transition ${
+                  filtersOpen
+                    ? "border-light-primary bg-light-cutout-well text-light-on-surface dark:border-dark-primary dark:bg-dark-cutout-well dark:text-dark-on-surface"
+                    : "border-light-outline bg-light-surface text-light-on-surface dark:border-dark-outline dark:bg-dark-surface dark:text-dark-on-surface"
+                }`}
+              >
+                <Icon name="tune" className="h-4 w-4" />
+                <span>Filters</span>
+                {activeOtherFilterCount > 0 ? (
+                  <span className="inline-flex h-5 min-w-[20px] items-center justify-center rounded-full bg-light-primary px-1.5 text-[11px] font-semibold tabular-nums text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary">
+                    {activeOtherFilterCount}
+                  </span>
+                ) : null}
+              </button>
+            ) : null}
           </div>
-        ) : null}
-      </section>
+
+          {filtersOpen && otherSchemas.length > 0 ? (
+            <div className="space-y-3 rounded-2xl border border-light-outline bg-light-surface p-4 shadow-sm dark:border-dark-outline dark:bg-dark-surface">
+              <span className="block text-xs font-semibold uppercase tracking-wide text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                Filters
+              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                {otherSchemas.map(renderConditionControl)}
+              </div>
+            </div>
+          ) : null}
+        </section>
+      ) : null}
 
       {error ? (
         <div className="rounded-2xl bg-light-error-container p-3 text-xs text-light-on-error-container dark:bg-dark-error-container dark:text-dark-on-error-container">
