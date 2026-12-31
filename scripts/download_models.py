@@ -17,9 +17,9 @@ MODELS: tuple[tuple[str, str, str], ...] = (
         "2b18fbdd196a7ee12702c2fceaa6f812fe70d1154573a43bd62667b9157ee48d",
     ),
     (
-        "u2netp.onnx",
-        "https://github.com/danielgatis/rembg/releases/download/v0.0.0/u2netp.onnx",
-        "309c8469258dda742793dce0ebea8e6dd393174f89934733ecc8b14c76f4ddd8",
+        "birefnet_lite.onnx",
+        "https://huggingface.co/senty-au/BiRefNet_lite-ONNX-dynamic/resolve/173d635935b93839608b9b9039da8d1d212471e9/onnx/model.onnx",
+        "1e0da42f0fde010e32e938bad388457ecefe35806fde9d923421997861ae9391",
     ),
     (
         "fashionclip_vision.onnx",

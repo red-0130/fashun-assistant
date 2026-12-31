@@ -18,7 +18,7 @@ class Settings(BaseSettings):
     s3_region: str | None = None
     models_dir: str = "./data/models"
     vision_backend: Literal["auto", "onnx", "fixture"] = "auto"
-    vision_threads: int = 2
+    vision_threads: int = 4
     open_meteo_url: str = "https://api.open-meteo.com/v1/forecast"
     open_meteo_timeout_sec: float = 3.0
     scan_cleanup_interval_sec: float = 3600.0

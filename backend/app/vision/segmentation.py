@@ -10,6 +10,7 @@ from PIL import Image, ImageFilter
 
 _IMAGENET_MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
 _IMAGENET_STD = np.array([0.229, 0.224, 0.225], dtype=np.float32)
+_BIREFNET_SIDE = 768
 
 # SegFormer-B2-Clothes 18 classes: discard background & human body parts
 _HUMAN_CLASSES = (2, 11, 12, 13, 14, 15)
@@ -240,29 +241,70 @@ def _studio_bg_mask(
     return bg
 
 
-def _box_filter_bool(arr: np.ndarray, r: int, *, mode: str) -> np.ndarray:
+def _box_mean(arr: np.ndarray, r: int) -> np.ndarray:
     h, w = arr.shape
     k = 2 * r + 1
-    pad_val = 1 if mode == "erode" else 0
-    x = arr.astype(np.int32)
-    xp = np.pad(x, ((0, 0), (r, r)), mode="constant", constant_values=pad_val)
-    cs = np.concatenate([np.zeros((h, 1), dtype=np.int32), np.cumsum(xp, axis=1)], axis=1)
-    h_sum = cs[:, k:] - cs[:, :-k]
-    h_bool = (h_sum == k) if mode == "erode" else (h_sum > 0)
-
-    yp = np.pad(
-        h_bool.astype(np.int32), ((r, r), (0, 0)), mode="constant", constant_values=pad_val
+    xp = np.pad(arr, ((0, 0), (r, r)), mode="edge")
+    cs_x = np.concatenate(
+        [np.zeros((h, 1), dtype=np.float32), np.cumsum(xp, axis=1, dtype=np.float32)],
+        axis=1,
     )
-    cs = np.concatenate([np.zeros((1, w), dtype=np.int32), np.cumsum(yp, axis=0)], axis=0)
-    v_sum = cs[k:, :] - cs[:-k, :]
-    return (v_sum == k) if mode == "erode" else (v_sum > 0)
+    hx = cs_x[:, k:] - cs_x[:, :-k]
+    yp = np.pad(hx, ((r, r), (0, 0)), mode="edge")
+    cs_y = np.concatenate(
+        [np.zeros((1, w), dtype=np.float32), np.cumsum(yp, axis=0, dtype=np.float32)],
+        axis=0,
+    )
+    return (cs_y[k:, :] - cs_y[:-k, :]) / float(k * k)
 
 
-def _fast_open(mask_bool: np.ndarray, r: int) -> np.ndarray:
-    m = np.asarray(mask_bool, dtype=bool)
-    if r <= 0 or not np.any(m):
-        return m.copy()
-    return _box_filter_bool(_box_filter_bool(m, r, mode="erode"), r, mode="dilate")
+def _guided_filter_gray(
+    guide: np.ndarray, src: np.ndarray, r: int = 8, eps: float = 1e-3
+) -> np.ndarray:
+    g = np.asarray(guide, dtype=np.float32)
+    p = np.asarray(src, dtype=np.float32)
+    mean_g = _box_mean(g, r)
+    mean_p = _box_mean(p, r)
+    cov_gp = _box_mean(g * p, r) - mean_g * mean_p
+    var_g = _box_mean(g * g, r) - mean_g * mean_g
+    a = cov_gp / (var_g + eps)
+    b = mean_p - a * mean_g
+    return np.clip(_box_mean(a, r) * g + _box_mean(b, r), 0.0, 1.0).astype(np.float32)
+
+
+def _decontaminate_and_bleed_rgb(
+    rgb: np.ndarray, alpha: np.ndarray, steps: int = 5
+) -> np.ndarray:
+    """Propagate confident foreground RGB into semi-transparent rim and exterior pixels."""
+    src_rgb = np.asarray(rgb, dtype=np.float32)
+    a = np.asarray(alpha, dtype=np.float32)
+    known = a >= 0.90
+    if not np.any(known):
+        return src_rgb
+    cur_rgb = np.where(known[..., None], src_rgb, 0.0).astype(np.float32)
+    cur_w = known.astype(np.float32)
+    for _ in range(steps):
+        padded_rgb = np.pad(cur_rgb, ((1, 1), (1, 1), (0, 0)), mode="edge")
+        padded_w = np.pad(cur_w, ((1, 1), (1, 1)), mode="edge")
+        sum_rgb = np.zeros_like(cur_rgb)
+        sum_w = np.zeros_like(cur_w)
+        for dy in (-1, 0, 1):
+            y0, y1 = 1 + dy, padded_w.shape[0] - 1 + dy
+            for dx in (-1, 0, 1):
+                if dy == 0 and dx == 0:
+                    continue
+                x0, x1 = 1 + dx, padded_w.shape[1] - 1 + dx
+                sum_rgb += padded_rgb[y0:y1, x0:x1]
+                sum_w += padded_w[y0:y1, x0:x1]
+        fill = (~known) & (sum_w > 0.0)
+        if not np.any(fill):
+            break
+        cur_rgb[fill] = sum_rgb[fill] / sum_w[fill, None]
+        cur_w[fill] = 1.0
+        known[fill] = True
+    # Keep true RGB inside opaque core, diffused foreground RGB on rim & 5px bleed, zero far exterior.
+    out = np.where((a >= 0.95)[..., None], src_rgb, cur_rgb)
+    return np.where(known[..., None], out, 0.0)
 
 
 def _run_segformer(
@@ -322,7 +364,8 @@ def _run_segformer(
     mask_img = Image.fromarray((mask_small * 255.0).astype(np.uint8), mode="L")
     mask_up = mask_img.resize((orig_w, orig_h), Image.Resampling.BILINEAR)
     mask = np.asarray(mask_up, dtype=np.float32) / 255.0
-    mask = np.clip((mask - 0.20) / 0.35, 0.0, 1.0).astype(np.float32)
+    guide = np.asarray(img.convert("L"), dtype=np.float32) / 255.0
+    mask = _guided_filter_gray(guide, mask, r=8, eps=1e-3)
 
     allowed_slots, category_hint = _CLASS_TO_SLOTS[best_cls]
     quality = float(np.clip(0.55 + min(best_area, 0.45), 0.55, 0.96))
@@ -335,84 +378,45 @@ def _run_segformer(
     )
 
 
-def _run_u2netp(img: Image.Image, session: Any) -> SegmentationResult | None:
+def _run_birefnet(img: Image.Image, session: Any) -> SegmentationResult | None:
     orig_w, orig_h = img.size
-    img_rgb = img.convert("RGB")
-    rgb = img_rgb.resize((320, 320), Image.Resampling.BILINEAR)
+    rgb = img.convert("RGB").resize(
+        (_BIREFNET_SIDE, _BIREFNET_SIDE), Image.Resampling.BILINEAR
+    )
     arr = np.asarray(rgb, dtype=np.float32) / 255.0
     arr = (arr - _IMAGENET_MEAN) / _IMAGENET_STD
     inp = np.transpose(arr, (2, 0, 1))[None, ...].astype(np.float32)
 
     input_name = session.get_inputs()[0].name
     out = session.run(None, {input_name: inp})[0]
-    sal = np.squeeze(out).astype(np.float32)
-    if sal.ndim != 2:
+    logits = np.squeeze(out).astype(np.float32)
+    if logits.ndim != 2:
         return None
-    mn, mx = float(np.min(sal)), float(np.max(sal))
-    if mx - mn > 1e-6:
-        sal = (sal - mn) / (mx - mn)
-    else:
-        sal = np.zeros_like(sal)
+    prob = 1.0 / (1.0 + np.exp(-np.clip(logits, -30.0, 30.0)))
 
-    sal_bin = sal >= 0.35
-    filled = _fill_small_holes(sal_bin, max_hole_ratio=0.10)
-    sal_filled = np.where(filled & ~sal_bin, 1.0, sal).astype(np.float32)
-    sal_soft = np.clip((sal_filled - 0.15) / 0.50, 0.0, 1.0)
+    fg_bin = prob >= 0.5
+    filled = _fill_small_holes(fg_bin, max_hole_ratio=0.10)
+    prob_filled = np.where(filled & ~fg_bin, 1.0, prob).astype(np.float32)
 
-    sal_img = Image.fromarray((sal_soft * 255.0).astype(np.uint8), mode="L")
-    u2_up = (
+    mask_img = Image.fromarray((prob_filled * 255.0).astype(np.uint8), mode="L")
+    mask = (
         np.asarray(
-            sal_img.resize((orig_w, orig_h), Image.Resampling.BILINEAR),
+            mask_img.resize((orig_w, orig_h), Image.Resampling.BILINEAR),
             dtype=np.float32,
         )
         / 255.0
     )
-    u2_area = float(np.mean(u2_up >= 0.5))
-    if u2_area < 0.01:
+    area = float(np.mean(mask >= 0.5))
+    if area < 0.01:
         return None
 
-    mask = u2_up
-    rgb_full = np.asarray(img_rgb, dtype=np.float32)
-    h, w = rgb_full.shape[:2]
-    dist_full, bp50, bp75 = _fit_border_surface(rgb_full, bg_hint=(u2_up < 0.2))
-    # shortcut: blown-out zero-contrast edges, wrinkled white sheets, and piecewise non-quadratic seamless bends stay unmerged.
-    if bp50 <= 4.0 and bp75 <= 8.0:
-        thresh = float(np.clip(bp50 * 2.5 + 6.0, 6.0, 20.0))
-        studio_fg = ~_studio_bg_mask(dist_full, thresh)
-        if float(np.mean(studio_fg)) < 0.85:
-            u2_bin = u2_up >= 0.5
-            raw_added = studio_fg & ~u2_bin
-            r = max(2, int(round(max(h, w) / 300)))
-            opened = _fast_open(raw_added, r)
-            u2_dilated = _box_filter_bool(u2_bin, 2, mode="dilate")
-            accepted = np.zeros((h, w), dtype=bool)
-            near_bg_thresh = max(thresh * 1.5, 10.0)
-            for comp in _connected_components(opened):
-                if not np.any(comp & u2_dilated):
-                    continue
-                c_area = float(np.mean(comp))
-                c_dists = dist_full[comp]
-                c_med_d = float(np.median(c_dists))
-                c_near_bg = float(np.mean(c_dists <= near_bg_thresh))
-                if (c_area <= max(u2_area * 0.35, 0.08) and c_med_d <= 18.0) or (
-                    c_near_bg >= 0.5 and c_med_d <= 14.0 and c_area <= 0.55
-                ):
-                    accepted |= comp
-            if np.any(accepted):
-                allowed_corner = raw_added & (dist_full <= max(thresh * 1.5, 8.0))
-                recovered = _propagate_seed(accepted, allowed_corner, max_passes=25)
-                recovered |= accepted
-                recovered |= _box_filter_bool(recovered, 2, mode="dilate") & raw_added
-                mask = np.maximum(u2_up, recovered.astype(np.float32))
-
-    area = float(np.mean(mask >= 0.5))
-    quality = float(np.clip(0.5 + min(area, 0.4), 0.5, 0.88))
+    quality = float(np.clip(0.55 + min(area, 0.4), 0.55, 0.96))
     return SegmentationResult(
         mask=mask,
         allowed_slots=None,
         category_hint=None,
         mask_quality=round(quality, 4),
-        seg_source="u2netp_onnx",
+        seg_source="birefnet_onnx",
     )
 
 
@@ -442,6 +446,11 @@ def _run_fixture(img: Image.Image) -> SegmentationResult:
         x0, x1 = int(w * 0.15), max(int(w * 0.85), int(w * 0.15) + 1)
         mask[y0:y1, x0:x1] = 1.0
 
+    mask_img = Image.fromarray((mask * 255.0).astype(np.uint8), mode="L").filter(
+        ImageFilter.GaussianBlur(0.75)
+    )
+    mask = np.asarray(mask_img, dtype=np.float32) / 255.0
+
     return SegmentationResult(
         mask=mask,
         allowed_slots=None,
@@ -456,7 +465,7 @@ def segment_garment(
     *,
     load_session: Callable[[str], Any | None] | None = None,
 ) -> SegmentationResult:
-    """Segment garment via SegFormer -> U2-Net-P -> deterministic fixture fallback."""
+    """Segment garment via SegFormer -> BiRefNet-lite -> deterministic fixture fallback."""
     if load_session is not None:
         segformer = load_session("segformer_b2_clothes.onnx")
         if segformer is not None:
@@ -464,9 +473,9 @@ def segment_garment(
             if res is not None:
                 return res
 
-        u2net = load_session("u2netp.onnx")
-        if u2net is not None:
-            res = _run_u2netp(img, u2net)
+        birefnet = load_session("birefnet_lite.onnx")
+        if birefnet is not None:
+            res = _run_birefnet(img, birefnet)
             if res is not None:
                 return res
 
@@ -499,13 +508,7 @@ def build_cutouts(
             / 255.0
         )
 
-    alpha_img = Image.fromarray((m * 255.0).astype(np.uint8), mode="L")
-    # 3x3 morphological closing + 1.5px feather
-    alpha_img = alpha_img.filter(ImageFilter.MaxFilter(3)).filter(
-        ImageFilter.MinFilter(3)
-    )
-    alpha_img = alpha_img.filter(ImageFilter.GaussianBlur(1.5))
-
+    alpha_img = Image.fromarray((m * 255.0).round().astype(np.uint8), mode="L")
     rgba = rgb.convert("RGBA")
     rgba.putalpha(alpha_img)
 
@@ -522,6 +525,15 @@ def build_cutouts(
     pad = max(1, int(round(max(cw, ch) * 0.04)))
     padded = Image.new("RGBA", (cw + 2 * pad, ch + 2 * pad), (0, 0, 0, 0))
     padded.paste(crop, (pad, pad))
+    padded.thumbnail((1024, 1024), Image.Resampling.LANCZOS)
+
+    # Decontaminate after tight-crop & 1024px cap to eliminate white halos on dark surfaces.
+    p_arr = np.asarray(padded, dtype=np.float32)
+    clean_rgb = _decontaminate_and_bleed_rgb(p_arr[..., :3], p_arr[..., 3] / 255.0)
+    clean_rgba = np.empty_like(p_arr, dtype=np.uint8)
+    clean_rgba[..., :3] = np.clip(clean_rgb, 0.0, 255.0).round().astype(np.uint8)
+    clean_rgba[..., 3] = np.clip(p_arr[..., 3], 0.0, 255.0).round().astype(np.uint8)
+    padded = Image.fromarray(clean_rgba, mode="RGBA")
 
     cutout_webp = encode_webp(padded, 1024)
     thumb_webp = encode_webp(padded, 256)

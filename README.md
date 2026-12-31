@@ -47,7 +47,7 @@
 
 ## Privacy & Local-First by Design
 
-- **100% core functionality without an LLM** — Background removal (`SegFormer-B2-Clothes` + `U2-Net-P`), perceptual OKLCH color extraction, zero-shot `FashionCLIP` tagging, outfit generation, and Buy/Not verdicts all run locally on CPU.
+- **100% core functionality without an LLM** — Background removal (`SegFormer-B2-Clothes` + `BiRefNet-lite`), perceptual OKLCH color extraction, zero-shot `FashionCLIP` tagging, outfit generation, and Buy/Not verdicts all run locally on CPU.
 - **Sanitized uploads & safe URL fetching** — Uploaded photos have EXIF, XMP, IPTC, and GPS metadata stripped immediately on ingest. Product URL fetching blocks private/loopback IP ranges and stops cleanly on retailer bot walls with a one-tap screenshot/paste fallback.
 - **Optional AI with strict guardrails** — Adding a Gemini API key (or a per-user key in Settings) unlocks optional stylist notes, natural-language condition parsing, and low-confidence scan refinement. External vision calls send only a `512px` transparent cutout — never raw background photos or location metadata. Server-wide keys are protected by a persistent RPM/TPM/midnight-PT daily quota gate that silently falls back to local mode instead of failing.
 - **Strict multi-user isolation** — Accounts, closets, staged scans, lookbooks, wishlists, and encrypted BYOK credentials (`AES-256-GCM`) are isolated per user.
@@ -68,9 +68,9 @@ docker run -d --name fashun \
 Open [http://localhost:8080](http://localhost:8080) and create your first account. Inside the container, Caddy serves the PWA on `:8080` and proxies `/api/*` internally to the backend while persisting your SQLite database, cutouts, and optional vision weights in `/data`.
 
 <details>
-<summary><strong>Enable Local ONNX Vision Models (~185 MB)</strong></summary>
+<summary><strong>Enable Local ONNX Vision Models (~360 MB)</strong></summary>
 
-Without model weights, Fashun falls back to a lightweight deterministic vision mode so it starts instantly out of the box. For full clothes-aware segmentation (`SegFormer-B2-Clothes` + `U2-Net-P`) and zero-shot `FashionCLIP` tagging, download and checksum-verify the quantized ONNX models into `/data/models`:
+Without model weights, Fashun falls back to a lightweight deterministic vision mode so it starts instantly out of the box. For full clothes-aware segmentation (`SegFormer-B2-Clothes` + `BiRefNet-lite`) and zero-shot `FashionCLIP` tagging, download and checksum-verify the ONNX models into `/data/models`:
 
 ```bash
 docker exec fashun python /app/scripts/download_models.py --dir /data/models
@@ -83,6 +83,8 @@ uv run python ../scripts/download_models.py
 ```
 
 Set `VISION_BACKEND=auto` (default), `onnx`, or `fixture` to control model selection.
+
+Hardware requirements (local ONNX mode): ~570 MB steady / ~1.4 GB transient peak RAM (recommend `>= 2 GB` RAM host), ~360 MB disk for ONNX weights, and a 4-core CPU (`VISION_THREADS=4` default, ~3.3s per scan).
 
 </details>
 

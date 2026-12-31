@@ -107,6 +107,7 @@ class VisionRuntime:
 
             opts = ort.SessionOptions()
             opts.intra_op_num_threads = self.vision_threads
+            opts.enable_cpu_mem_arena = False
             session = ort.InferenceSession(
                 path, sess_options=opts, providers=["CPUExecutionProvider"]
             )

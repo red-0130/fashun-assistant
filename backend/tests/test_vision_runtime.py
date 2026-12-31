@@ -195,15 +195,22 @@ def test_onnx_session_cache_lifecycle_and_backend_guards(
     model_file = tmp_path / "segformer_b2_clothes.onnx"
     model_file.write_bytes(b"fake-onnx")
 
-    created: list[tuple[str, int]] = []
+    created: list[tuple[str, int, bool]] = []
 
     class FakeSessionOptions:
         def __init__(self) -> None:
             self.intra_op_num_threads = 0
+            self.enable_cpu_mem_arena = True
 
     class FakeInferenceSession:
         def __init__(self, path: str, sess_options=None, providers=None) -> None:
-            created.append((path, sess_options.intra_op_num_threads))
+            created.append(
+                (
+                    path,
+                    sess_options.intra_op_num_threads,
+                    sess_options.enable_cpu_mem_arena,
+                )
+            )
 
     fake_ort = types.SimpleNamespace(
         SessionOptions=FakeSessionOptions,
@@ -224,7 +231,7 @@ def test_onnx_session_cache_lifecycle_and_backend_guards(
     s2 = rt1._load_onnx_session("segformer_b2_clothes.onnx")
     assert s1 is not None
     assert s1 is s2
-    assert created == [(str(model_file), 3)]
+    assert created == [(str(model_file), 3, False)]
 
     # separate VisionRuntime instances maintain separate caches
     rt2 = VisionRuntime(
@@ -273,88 +280,57 @@ def test_fixture_bg_preserves_interior_white_and_outer_rimmed_white_cap() -> Non
     assert float(res.mask[100, 225]) == 0.0  # background outside cap
 
 
-def test_u2netp_recovers_white_outer_cap_and_rejects_shadow_and_framed_room() -> None:
+def test_birefnet_decodes_logits_fills_small_holes_and_preserves_soft_alpha() -> None:
     from app.vision.segmentation import segment_garment
 
     img = Image.new("RGB", (320, 240), (250, 250, 250))
-    draw = ImageDraw.Draw(img)
-    # Red shoe body (u2netp detects this)
-    draw.rectangle((60, 90, 160, 160), fill=(145, 32, 42))
-    # White outer cap attached on right with thin shading rim (u2netp drops this)
-    draw.rectangle((160, 100, 220, 160), fill=(241, 241, 241))
-    draw.rectangle((160, 102, 218, 158), fill=(248, 248, 248))
-    # Separate soft gray drop shadow below body (should be rejected)
-    draw.rectangle((70, 175, 200, 195), fill=(236, 236, 236))
-
-    sal = np.zeros((1, 1, 320, 320), dtype=np.float32)
-    y0, y1 = int(90 / 240 * 320), int(160 / 240 * 320)
-    x0, x1 = int(60 / 320 * 320), int(160 / 320 * 320)
-    sal[0, 0, y0:y1, x0:x1] = 1.0
-    u2_session = _FakeOnnxSession(sal)
+    logits = np.full((1, 1, 768, 768), -8.0, dtype=np.float32)
+    # Main garment body
+    logits[0, 0, 200:600, 200:600] = 8.0
+    # Small enclosed hole (~1% of fg) should be filled
+    logits[0, 0, 380:410, 380:410] = -8.0
+    # Soft boundary pixel (logit 0.0 -> sigmoid 0.5)
+    logits[0, 0, 200:600, 600:602] = 0.0
+    session = _FakeOnnxSession(logits)
 
     res = segment_garment(
         img,
-        load_session=lambda name: u2_session if name == "u2netp.onnx" else None,
+        load_session=lambda name: session if name == "birefnet_lite.onnx" else None,
     )
-    assert res.seg_source == "u2netp_onnx"
-    assert float(res.mask[130, 190]) >= 0.9  # white outer cap recovered
-    assert float(res.mask[185, 130]) < 0.5  # soft gray drop shadow rejected
-    assert float(res.mask[10, 10]) == 0.0
-
-    # White-bordered light-gray room touching body should be rejected
-    room = Image.new("RGB", (320, 240), (250, 250, 250))
-    rdraw = ImageDraw.Draw(room)
-    rdraw.rectangle((20, 20, 300, 220), fill=(232, 232, 232))
-    rdraw.rectangle((100, 80, 220, 170), fill=(140, 35, 45))
-    sal_room = np.zeros((1, 1, 320, 320), dtype=np.float32)
-    sal_room[
-        0,
-        0,
-        int(80 / 240 * 320) : int(170 / 240 * 320),
-        int(100 / 320 * 320) : int(220 / 320 * 320),
-    ] = 1.0
-    res_room = segment_garment(
-        room,
-        load_session=lambda name: _FakeOnnxSession(sal_room)
-        if name == "u2netp.onnx"
-        else None,
-    )
-    assert float(res_room.mask[40, 60]) < 0.5
+    assert res.seg_source == "birefnet_onnx"
+    assert res.mask.shape == (240, 320)
+    assert float(res.mask[120, 160]) >= 0.99  # core foreground
+    assert float(res.mask[123, 164]) >= 0.99  # small hole filled
+    assert float(res.mask[10, 10]) < 0.01  # background logit -8 -> ~0
+    assert res.mask_quality >= 0.55
 
 
-def test_u2netp_radial_vignette_recovers_cap_without_bg_leak() -> None:
-    from app.vision.segmentation import segment_garment
+def test_build_cutouts_decontaminates_white_rim_and_preserves_crisp_edge() -> None:
+    from app.vision.segmentation import build_cutouts
 
-    w, h = 320, 240
-    ys = np.linspace(-1.0, 1.0, h, dtype=np.float32)[:, None]
-    xs = np.linspace(-1.0, 1.0, w, dtype=np.float32)[None, :]
-    bg_val = np.clip(252.0 - 10.0 * (xs * xs + ys * ys), 232.0, 252.0)
-    arr = np.repeat(bg_val[:, :, None], 3, axis=2).astype(np.uint8)
-    img = Image.fromarray(arr, mode="RGB")
+    # Dark maroon square on pure white background with a 1px semi-transparent anti-aliased edge
+    img = Image.new("RGB", (120, 120), (255, 255, 255))
     draw = ImageDraw.Draw(img)
-    # Red garment body
-    draw.rectangle((60, 85, 160, 155), fill=(145, 32, 42))
-    # Outer white cap with 2px shading rim relative to center brightness (~251)
-    draw.rectangle((160, 95, 220, 155), fill=(240, 240, 240))
-    draw.rectangle((160, 97, 218, 153), fill=(249, 249, 249))
+    draw.rectangle((30, 30, 90, 90), fill=(110, 30, 40))
 
-    sal = np.zeros((1, 1, 320, 320), dtype=np.float32)
-    sal[
-        0,
-        0,
-        int(85 / h * 320) : int(155 / h * 320),
-        int(60 / w * 320) : int(160 / w * 320),
-    ] = 1.0
-    u2_session = _FakeOnnxSession(sal)
+    mask = np.zeros((120, 120), dtype=np.float32)
+    mask[31:90, 31:90] = 1.0
+    mask[30, 30:91] = 0.5  # simulate white-blended semi-transparent rim
 
-    res = segment_garment(
-        img,
-        load_session=lambda name: u2_session if name == "u2netp.onnx" else None,
-    )
-    assert res.seg_source == "u2netp_onnx"
-    assert float(res.mask[125, 190]) >= 0.9  # cap recovered
-    assert float(res.mask[15, 15]) == 0.0  # dark vignetted corner stays bg
-    assert float(res.mask[220, 300]) == 0.0
+    cutout_webp, _thumb_webp, padded = build_cutouts(img, mask)
+    arr = np.asarray(padded)
+    # Find a semi-transparent rim pixel on the top edge (alpha around 128)
+    rim_ys, rim_xs = np.nonzero((arr[..., 3] > 60) & (arr[..., 3] < 200))
+    assert rim_ys.size > 0
+    rim_rgb = arr[rim_ys, rim_xs, :3].mean(axis=0)
+    # Rim RGB should be decontaminated close to maroon, NOT bright white
+    assert float(rim_rgb[0]) > float(rim_rgb[1]) + 40.0
+    assert float(rim_rgb[1]) < 90.0
+
+    # Verify decoded WebP keeps transparent background and valid alpha
+    with Image.open(BytesIO(cutout_webp)) as decoded:
+        d_arr = np.asarray(decoded.convert("RGBA"))
+        assert int(d_arr[0, 0, 3]) == 0
 
 
 def test_capped_hole_fill_heals_small_logo_but_keeps_large_handle_opening() -> None:
@@ -388,17 +364,17 @@ def test_segformer_skipped_without_human_pixels_and_runs_with_human_pixels() -> 
     logits_no_human[0, 4, 24:104, 24:104] = 8.0
     seg_no_human = _FakeOnnxSession(logits_no_human)
 
-    sal = np.zeros((1, 1, 320, 320), dtype=np.float32)
-    sal[0, 0, 64:256, 64:256] = 1.0
-    u2_session = _FakeOnnxSession(sal)
+    logits_biref = np.full((1, 1, 768, 768), -8.0, dtype=np.float32)
+    logits_biref[0, 0, 150:614, 150:614] = 8.0
+    biref_session = _FakeOnnxSession(logits_biref)
 
     res_product = segment_garment(
         img,
         load_session=lambda name: seg_no_human
         if name == "segformer_b2_clothes.onnx"
-        else u2_session,
+        else biref_session,
     )
-    assert res_product.seg_source == "u2netp_onnx"
+    assert res_product.seg_source == "birefnet_onnx"
     assert res_product.allowed_slots is None
 
     # Human-worn: includes face (class 11) >= 1% and a small interior hole in top (class 4)
@@ -414,10 +390,12 @@ def test_segformer_skipped_without_human_pixels_and_runs_with_human_pixels() -> 
         img,
         load_session=lambda name: seg_human
         if name == "segformer_b2_clothes.onnx"
-        else u2_session,
+        else biref_session,
     )
     assert res_human.seg_source == "segformer_onnx"
     assert res_human.allowed_slots is not None
+    assert float(res_human.mask.min()) >= 0.0
+    assert float(res_human.mask.max()) <= 1.0
     assert float(res_human.mask[100, 100]) >= 0.9  # small hole filled
 
 
