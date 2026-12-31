@@ -752,6 +752,202 @@ async def test_parse_conditions_prompt_uses_registry_enums(db_url: str, tmp_path
         await app.state.engine.dispose()
 
 
+@pytest.mark.anyio
+async def test_refine_name_colors_and_endpoint_gating(db_url: str, tmp_path: Path) -> None:
+    from app.modules.closet.service import refine_garment_ai
+    from app.modules.scanner.service import _maybe_auto_refine
+
+    calls = 0
+    captured_user_texts: list[str] = []
+    next_payload: dict[str, Any] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        body = json.loads(request.content.decode("utf-8"))
+        for msg in body.get("messages", []):
+            if msg.get("role") == "user" and isinstance(msg.get("content"), list):
+                for part in msg["content"]:
+                    if part.get("type") == "text":
+                        captured_user_texts.append(part["text"])
+        return _ok_completion(json.dumps(next_payload))
+
+    cutout = _make_webp_bytes(256, 256)
+    base_colors = [{"hex": "#1e2d46", "ratio": 1.0}]
+    base_attrs: dict[str, Any] = {
+        "name": "Original Tee",
+        "colors": base_colors,
+        "slot": "base_top",
+        "category": "t_shirt",
+    }
+
+    # 1 & 2 & 5) Valid name/colors normalization, invalid fallback, and refine_garment_ai passthrough.
+    app, client, llm = await _make_app_and_client(db_url, tmp_path, handler)
+    try:
+        async with client:
+            await register_user(client, "refine-nc@example.com")
+            csrf = {"X-CSRF-Token": client.cookies["csrf_token"]}
+            user = await _get_user(app, "refine-nc@example.com")
+
+            # 1) Whitespace-collapsed name clamped to 160 chars; >3 colors truncated to 3 and normalized.
+            raw_name = "  Navy   " + ("Merino " * 30)
+            expected_name = " ".join(raw_name.split())[:160]
+            next_payload = {
+                "name": raw_name,
+                "colors": [
+                    {"hex": "#1e3a5f", "ratio": 2.0},
+                    {"hex": "#d9d9d9", "ratio": 1.0},
+                    {"hex": "#8b4513", "ratio": 1.0},
+                    {"hex": "#000000", "ratio": 5.0},
+                ],
+            }
+            async with app.state.session_maker() as session:
+                updated, status = await llm.refine_scan_with_ai(session, user, cutout, base_attrs)
+            assert status == "enhanced"
+            assert updated is not None
+            assert updated["name"] == expected_name
+            assert len(updated["name"]) == 160
+            assert len(updated["colors"]) == 3
+            assert sum(c["ratio"] for c in updated["colors"]) == pytest.approx(1.0, abs=1e-2)
+            for swatch in updated["colors"]:
+                assert {"l", "c", "h", "family", "is_neutral"}.issubset(swatch.keys())
+
+            # 2) Blank name and invalid/empty colors preserve current_attrs.
+            for bad_colors in ([], [{"hex": "not-a-hex", "ratio": 1.0}, {"hex": "#112233", "ratio": 0}]):
+                next_payload = {"name": "   \t  ", "colors": bad_colors}
+                async with app.state.session_maker() as session:
+                    updated, status = await llm.refine_scan_with_ai(session, user, cutout, base_attrs)
+                assert status == "enhanced"
+                assert updated is not None
+                assert updated["name"] == "Original Tee"
+                assert updated["colors"] == base_colors
+
+            # 5) refine_garment_ai passes garment name & colors in current_attrs and returns refined values.
+            img = Image.new("RGB", (200, 200), (255, 255, 255))
+            img.paste((30, 45, 70), (50, 40, 150, 160))
+            buf = io.BytesIO()
+            img.save(buf, format="JPEG")
+            scan_resp = await client.post(
+                "/api/v1/scans",
+                files={"file": ("item.jpg", buf.getvalue(), "image/jpeg")},
+                headers=csrf,
+            )
+            assert scan_resp.status_code == 201, scan_resp.text
+            scan_id = scan_resp.json()["id"]
+            commit_resp = await client.post(
+                f"/api/v1/scans/{scan_id}/commit",
+                json={
+                    "name": "Saved Navy Tee",
+                    "slot": "base_top",
+                    "category": "t_shirt",
+                    "colors": base_colors,
+                    "pattern": "solid",
+                    "formality": 2,
+                    "warmth_weight": 1,
+                    "weather_traits": [],
+                },
+                headers=csrf,
+            )
+            assert commit_resp.status_code == 201, commit_resp.text
+            gid = uuid.UUID(commit_resp.json()["id"])
+
+            next_payload = {
+                "name": "Refined Navy Crew",
+                "colors": [{"hex": "#223355", "ratio": 1.0}],
+            }
+            captured_user_texts.clear()
+            async with app.state.session_maker() as session:
+                g_status, g_attrs = await refine_garment_ai(
+                    session, app.state.storage, llm, user, gid
+                )
+            assert g_status == "enhanced"
+            assert g_attrs["name"] == "Refined Navy Crew"
+            assert len(g_attrs["colors"]) == 1
+            assert g_attrs["colors"][0]["hex"].lower() == "#223355"
+            assert captured_user_texts
+            prefix = "Current attributes: "
+            sent_attrs = json.loads(captured_user_texts[-1].removeprefix(prefix))
+            assert sent_attrs["name"] == "Saved Navy Tee"
+            assert sent_attrs["colors"][0]["hex"].lower() == "#1e2d46"
+
+            # 3b) BYOK config with blank base_url returns disabled with 0 HTTP calls.
+            async with app.state.session_maker() as session:
+                session.add(
+                    UserLLMConfig(
+                        user_id=user.id,
+                        base_url="",
+                        model_name="custom-model",
+                        api_key_encrypted=encrypt_secret("byok-key", TEST_SECRET_KEY, user.id),
+                        vision_enabled=True,
+                        is_enabled=True,
+                    )
+                )
+                await session.commit()
+                calls_before = calls
+                db_user = await session.get(User, user.id)
+                assert db_user is not None
+                updated, status = await llm.refine_scan_with_ai(session, db_user, cutout, base_attrs)
+            assert status == "disabled"
+            assert updated is None
+            assert calls == calls_before
+
+            # 4c) _maybe_auto_refine refines name + colors when both api_key and llm_base_url are set.
+            async with app.state.session_maker() as session:
+                cfg_row = await session.get(UserLLMConfig, user.id)
+                if cfg_row is not None:
+                    await session.delete(cfg_row)
+                    await session.commit()
+                db_user = await session.get(User, user.id)
+                assert db_user is not None
+                next_payload = {
+                    "name": "Auto Refined Knit",
+                    "colors": [{"hex": "#334455", "ratio": 1.0}],
+                }
+                auto_attrs, auto_status, auto_refined = await _maybe_auto_refine(
+                    llm, session, db_user, cutout, base_attrs, scan_confidence=0.3
+                )
+            assert auto_status == "enhanced"
+            assert auto_refined is True
+            assert auto_attrs["name"] == "Auto Refined Knit"
+            assert auto_attrs["colors"][0]["hex"].lower() == "#334455"
+    finally:
+        await app.state.engine.dispose()
+
+    # 3a & 4a/4b) Server settings with blank llm_base_url or blank api_key gate with 0 HTTP calls.
+    for label, overrides in (
+        ("blank_url", {"llm_base_url": ""}),
+        ("blank_key", {"api_key": ""}),
+    ):
+        sub_calls = 0
+
+        def sub_handler(request: httpx.Request) -> httpx.Response:
+            nonlocal sub_calls
+            sub_calls += 1
+            return _ok_completion("{}")
+
+        app_off, client_off, llm_off = await _make_app_and_client(
+            db_url, tmp_path / label, sub_handler, **overrides
+        )
+        try:
+            async with client_off:
+                await register_user(client_off, f"{label}@example.com")
+                u = await _get_user(app_off, f"{label}@example.com")
+                async with app_off.state.session_maker() as session:
+                    if label == "blank_url":
+                        upd, st = await llm_off.refine_scan_with_ai(session, u, cutout, base_attrs)
+                        assert st == "disabled"
+                        assert upd is None
+                    auto_attrs, auto_st, auto_ref = await _maybe_auto_refine(
+                        llm_off, session, u, cutout, base_attrs, scan_confidence=0.3
+                    )
+                assert auto_st == "disabled"
+                assert auto_ref is False
+                assert auto_attrs == base_attrs
+                assert sub_calls == 0
+        finally:
+            await app_off.state.engine.dispose()
+
+
 @pytest.mark.skipif(not os.getenv("API_KEY"), reason="API_KEY not set")
 @pytest.mark.anyio
 async def test_live_gemini_smoke(db_url: str, tmp_path: Path) -> None:

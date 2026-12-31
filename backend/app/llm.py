@@ -20,7 +20,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import Settings
-from app.core.garment import CATEGORY_TO_SLOT, PATTERNS, SEASONS, WEATHER_TRAITS
+from app.core.garment import CATEGORY_TO_SLOT, PATTERNS, SEASONS, WEATHER_TRAITS, normalize_colors
 from app.core.security import decrypt_secret
 from app.db.models import LLMCircuitState, LLMUsageEvent, User, UserLLMConfig
 from app.plugins.registry import PluginRegistry
@@ -30,6 +30,7 @@ _PT_TZ = ZoneInfo("America/Los_Angeles")
 _COUNTED_STATUSES = ("reserved", "completed", "failed_429")
 _TEMP_RE = re.compile(r"(-?\d+(?:\.\d+)?)\s*°?\s*(c|f)\b", re.IGNORECASE)
 _FENCE_RE = re.compile(r"^```(?:json)?\s*(.*?)\s*```$", re.DOTALL | re.IGNORECASE)
+_HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 
 
 def _ensure_utc(dt: datetime | None) -> datetime | None:
@@ -232,6 +233,34 @@ def _validate_refined_attrs(
     data: dict[str, Any], current_attrs: dict[str, Any]
 ) -> dict[str, Any]:
     refined = dict(current_attrs)
+
+    name = data.get("name")
+    if isinstance(name, str):
+        cleaned_name = " ".join(name.split())[:160]
+        if cleaned_name:
+            refined["name"] = cleaned_name
+
+    raw_colors = data.get("colors")
+    if isinstance(raw_colors, list):
+        valid_swatches: list[dict[str, Any]] = []
+        for item in raw_colors:
+            if not isinstance(item, dict):
+                continue
+            hex_val = item.get("hex")
+            ratio_val = item.get("ratio")
+            if (
+                isinstance(hex_val, str)
+                and _HEX_COLOR_RE.match(hex_val.strip())
+                and isinstance(ratio_val, (int, float))
+                and not isinstance(ratio_val, bool)
+                and math.isfinite(ratio_val)
+                and ratio_val > 0
+            ):
+                valid_swatches.append({"hex": hex_val.strip(), "ratio": float(ratio_val)})
+                if len(valid_swatches) == 3:
+                    break
+        if valid_swatches:
+            refined["colors"] = normalize_colors(valid_swatches)
 
     category = data.get("category")
     if isinstance(category, str) and category in CATEGORY_TO_SLOT:
@@ -510,12 +539,16 @@ class LLMService:
     async def _resolve_access(self, session: AsyncSession, user: User) -> _AccessState:
         cfg = await session.get(UserLLMConfig, user.id)
         active_byok = cfg if cfg is not None and cfg.is_enabled else None
-        byok_configured = active_byok is not None
-        server_key_configured = bool(self._settings.api_key.strip())
+        byok_configured = active_byok is not None and bool(active_byok.base_url.strip())
+        server_key_configured = bool(
+            self._settings.api_key.strip() and self._settings.llm_base_url.strip()
+        )
         provider_active = byok_configured or server_key_configured
         ai_features_enabled = bool(user.ai_features_enabled)
         vision_configured = ai_features_enabled and (
-            bool(active_byok.vision_enabled) if active_byok is not None else server_key_configured
+            bool(active_byok.vision_enabled) and byok_configured
+            if active_byok is not None
+            else server_key_configured
         )
         server_scope_key = f"server:{self._settings.llm_model}"[:64]
         return _AccessState(
@@ -551,9 +584,12 @@ class LLMService:
                 )
             except ValueError:
                 return None, "degraded"
+            byok_url = access.byok_cfg.base_url.strip()
+            if not api_key.strip() or not byok_url:
+                return None, "disabled"
             return (
                 _ResolvedCredential(
-                    base_url=access.byok_cfg.base_url,
+                    base_url=byok_url,
                     api_key=api_key,
                     model=access.byok_cfg.model_name,
                     use_server_quota=False,
@@ -563,12 +599,13 @@ class LLMService:
             )
 
         server_key = self._settings.api_key.strip()
-        if not server_key:
+        server_url = self._settings.llm_base_url.strip()
+        if not server_key or not server_url:
             return None, "disabled"
 
         return (
             _ResolvedCredential(
-                base_url=self._settings.llm_base_url,
+                base_url=server_url,
                 api_key=server_key,
                 model=self._settings.llm_model,
                 use_server_quota=self._settings.throttle_mode != "off",
@@ -793,6 +830,10 @@ class LLMService:
         cutout_webp: bytes,
         current_attrs: dict[str, Any],
     ) -> tuple[dict[str, Any] | None, str]:
+        cred, status = await self._resolve_credential(session, user, has_image=True)
+        if cred is None:
+            return None, status or "disabled"
+
         resized_webp = await asyncio.to_thread(_encode_cutout_512_webp, cutout_webp)
         b64 = base64.b64encode(resized_webp).decode("ascii")
         data_uri = f"data:image/webp;base64,{b64}"
@@ -800,6 +841,8 @@ class LLMService:
         system_prompt = (
             "Inspect this garment cutout image and refine its attributes. "
             "Return ONLY a JSON object with any subset of these keys:\n"
+            '- "name": short 2-5 word visual garment description (e.g. "Navy Oversized Wool Coat"), no invented brand\n'
+            '- "colors": list of 1 to 3 {"hex": "#RRGGBB", "ratio": positive float} swatches ordered dominant-first, true garment colors corrected for lighting\n'
             f'- "category": one of {sorted(CATEGORY_TO_SLOT.keys())}\n'
             f'- "pattern": one of {list(PATTERNS)}\n'
             '- "formality": integer 1..5\n'
@@ -827,7 +870,7 @@ class LLMService:
             session,
             user,
             messages,
-            max_completion_tokens=250,
+            max_completion_tokens=350,
             has_512px_cutout=True,
         )
         if status != "enhanced" or not raw:

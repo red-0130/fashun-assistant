@@ -139,6 +139,8 @@ async def refine_garment_ai(
         raise GarmentNotFoundError("Garment cutout image not found") from exc
 
     current_attrs: dict[str, Any] = {
+        "name": garment.name,
+        "colors": list(garment.colors_json or []),
         "slot": garment.slot,
         "category": garment.category,
         "pattern": garment.pattern,

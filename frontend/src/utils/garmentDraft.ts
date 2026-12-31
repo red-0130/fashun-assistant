@@ -319,11 +319,41 @@ function normalizedStringSet(val: unknown): string {
     .join("|");
 }
 
+const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+
+function normalizedColorSignature(raw: unknown): string {
+  if (!Array.isArray(raw)) return "";
+  return raw
+    .slice(0, 3)
+    .map((item) => {
+      const sw = (item ?? {}) as Partial<ColorSwatch>;
+      const hex = typeof sw.hex === "string" ? sw.hex.trim().toLowerCase() : "";
+      const ratio =
+        typeof sw.ratio === "number" && Number.isFinite(sw.ratio)
+          ? sw.ratio.toFixed(2)
+          : "";
+      return `${hex}:${ratio}`;
+    })
+    .join("|");
+}
+
 export function diffRefinedAttributes(
   before: Record<string, unknown>,
   after: Record<string, unknown>,
 ): string[] {
   const changed: string[] = [];
+  if (
+    (typeof before.name === "string" || typeof after.name === "string") &&
+    String(before.name ?? "").trim() !== String(after.name ?? "").trim()
+  ) {
+    changed.push("Name");
+  }
+  if (
+    (Array.isArray(before.colors) || Array.isArray(after.colors)) &&
+    normalizedColorSignature(before.colors) !== normalizedColorSignature(after.colors)
+  ) {
+    changed.push("Colors");
+  }
   if ((before.slot ?? null) !== (after.slot ?? null)) changed.push("Slot");
   if ((before.category ?? null) !== (after.category ?? null)) changed.push("Category");
   if ((before.pattern ?? null) !== (after.pattern ?? null)) changed.push("Pattern");
@@ -355,6 +385,8 @@ export function diffRefinedAttributes(
 
 function draftToDiffSnapshot(draft: GarmentDraft): Record<string, unknown> {
   return {
+    name: draft.name.trim(),
+    colors: draft.colors,
     slot: draft.slot,
     category: draft.category,
     pattern: draft.pattern,
@@ -372,6 +404,17 @@ export function mergeRefinedAttributes(
 ): { nextDraft: GarmentDraft; changed: string[] } {
   const nextSlot = resolveSlot(attrs.slot ?? draft.slot);
   const nextCategory = resolveCategory(nextSlot, attrs.category ?? draft.category);
+  const validRefinedColors = Array.isArray(attrs.colors)
+    ? attrs.colors.filter(
+        (item): item is Partial<ColorSwatch> & { hex: string } =>
+          typeof item === "object" &&
+          item !== null &&
+          typeof (item as { hex?: unknown }).hex === "string" &&
+          HEX_COLOR_RE.test((item as { hex: string }).hex.trim()),
+      )
+    : [];
+  const nextColors =
+    validRefinedColors.length > 0 ? resolveColors(validRefinedColors) : draft.colors;
   const nextPattern =
     typeof attrs.pattern === "string" &&
     PATTERNS.includes(attrs.pattern as (typeof PATTERNS)[number])
@@ -386,14 +429,19 @@ export function mergeRefinedAttributes(
     ? filterStrings(attrs.seasons, SEASONS)
     : draft.seasons;
 
+  const refinedName = typeof attrs.name === "string" ? attrs.name.trim() : "";
   const prevDefaultName = defaultNameFromAttrs(draft.category, draft.colors);
-  const shouldUpdateName =
+  const shouldUpdateDefaultName =
     Boolean(opts?.updateDefaultName) &&
     (!draft.name.trim() || draft.name.trim() === prevDefaultName);
+  const nextName =
+    refinedName ||
+    (shouldUpdateDefaultName ? defaultNameFromAttrs(nextCategory, nextColors) : draft.name);
 
   const nextDraft: GarmentDraft = {
     ...draft,
-    name: shouldUpdateName ? defaultNameFromAttrs(nextCategory, draft.colors) : draft.name,
+    name: nextName,
+    colors: nextColors,
     slot: nextSlot,
     category: nextCategory,
     pattern: nextPattern,

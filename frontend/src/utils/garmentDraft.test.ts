@@ -4,6 +4,7 @@ import {
   buildGarmentPayload,
   buildRefineNotice,
   buildScanOverrides,
+  diffRefinedAttributes,
   draftFromGarment,
   draftFromScan,
   getRefineErrorMessage,
@@ -261,7 +262,7 @@ describe("AI refine helpers", () => {
     expect(mergedAuto.nextDraft.name).toBe("Navy Crewneck Sweater");
     expect(mergedAuto.nextDraft.brand).toBe("Uniqlo");
     expect(mergedAuto.nextDraft.priceInput).toBe("29.00");
-    expect(mergedAuto.changed).toEqual(["Slot", "Category", "Warmth"]);
+    expect(mergedAuto.changed).toEqual(["Name", "Slot", "Category", "Warmth"]);
 
     const customDraft = { ...autoDraft, name: "My Favorite Tee" };
     const mergedCustom = mergeRefinedAttributes(
@@ -290,5 +291,101 @@ describe("AI refine helpers", () => {
       tone: "success",
       text: "AI refined: Slot, Warmth — save to keep.",
     });
+  });
+
+  test("mergeRefinedAttributes applies AI name and colors (preserving OKLCH fields) in scan and edit flows", () => {
+    const base = { ...draftFromGarment(makeGarment()), name: "My Favorite Knit" };
+    const aiColors = [
+      {
+        hex: "#2f4f4f",
+        ratio: 0.7,
+        family: "slate",
+        l: 0.41,
+        c: 0.04,
+        h: 195,
+        is_neutral: true,
+      },
+      {
+        hex: "#d8cbb8",
+        ratio: 0.3,
+        family: "cream",
+        l: 0.84,
+        c: 0.03,
+        h: 78,
+        is_neutral: true,
+      },
+    ];
+
+    const scanRes = mergeRefinedAttributes(
+      base,
+      { name: "Slate Merino Crewneck", colors: aiColors },
+      { updateDefaultName: true },
+    );
+    expect(scanRes.nextDraft.name).toBe("Slate Merino Crewneck");
+    expect(scanRes.nextDraft.colors).toEqual(aiColors);
+    expect(scanRes.changed).toContain("Name");
+    expect(scanRes.changed).toContain("Colors");
+    expect(scanRes.changed).toHaveLength(2);
+
+    const editRes = mergeRefinedAttributes(base, {
+      name: "Slate Merino Crewneck",
+      colors: aiColors,
+    });
+    expect(editRes.nextDraft.name).toBe("Slate Merino Crewneck");
+    expect(editRes.nextDraft.colors).toEqual(aiColors);
+    expect(editRes.changed).toContain("Name");
+    expect(editRes.changed).toContain("Colors");
+    expect(editRes.changed).toHaveLength(2);
+  });
+
+  test("mergeRefinedAttributes ignores invalid or empty AI colors and preserves existing colors", () => {
+    const base = draftFromGarment(makeGarment());
+
+    for (const badColors of [[], "not-an-array", [{ hex: "invalid", ratio: 1 }]]) {
+      const res = mergeRefinedAttributes(base, { colors: badColors });
+      expect(res.nextDraft.colors).toEqual(base.colors);
+      expect(res.changed).toEqual([]);
+    }
+  });
+
+  test("mergeRefinedAttributes recomputes default scan name from nextColors when AI updates colors without name", () => {
+    const autoDraft = draftFromScan(
+      makeScan({
+        slot: "base_top",
+        category: "t_shirt",
+        colors: [{ hex: "#1f2e46", ratio: 1, family: "navy" }],
+      }),
+    );
+    expect(autoDraft.name).toBe("Navy T Shirt");
+
+    const res = mergeRefinedAttributes(
+      autoDraft,
+      { colors: [{ hex: "#2f4f4f", ratio: 1, family: "slate", l: 0.41, c: 0.04, h: 195, is_neutral: true }] },
+      { updateDefaultName: true },
+    );
+    expect(res.nextDraft.name).toBe("Slate T Shirt");
+    expect(res.nextDraft.colors[0].family).toBe("slate");
+    expect(res.changed).toEqual(["Name", "Colors"]);
+  });
+
+  test("diffRefinedAttributes detects Name and Colors changes accurately", () => {
+    const base = {
+      name: "Navy Knit",
+      colors: [{ hex: "#1f2e46", ratio: 1 }],
+    };
+
+    expect(diffRefinedAttributes(base, { ...base })).toEqual([]);
+    expect(diffRefinedAttributes(base, { ...base, name: "Slate Knit" })).toEqual(["Name"]);
+    expect(
+      diffRefinedAttributes(base, { ...base, colors: [{ hex: "#2f4f4f", ratio: 1 }] }),
+    ).toEqual(["Colors"]);
+
+    const both = diffRefinedAttributes(base, {
+      name: "Slate Knit",
+      colors: [{ hex: "#2f4f4f", ratio: 1 }],
+    });
+    expect(both).toContain("Name");
+    expect(both).toContain("Colors");
+    expect(both).toHaveLength(2);
   });
 });
