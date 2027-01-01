@@ -14,6 +14,7 @@ import {
   formatCategoryLabel,
   formatSlotLabel,
 } from "../components/Primitives";
+import { shareOutfit } from "../utils/outfitShare";
 import { useWorkspace } from "../workspace/WorkspaceContext";
 import { buildDefaultStyleMeConditions } from "../workspace/wardrobeWorkspace";
 
@@ -167,6 +168,54 @@ export function countModifiedConditions(
   return count;
 }
 
+export interface OutfitActionBarProps {
+  saving: boolean;
+  savedFeedback: boolean;
+  sharing: boolean;
+  sharedFeedback: boolean;
+  onSave: () => void;
+  onShare: () => void;
+}
+
+export function OutfitActionBar({
+  saving,
+  savedFeedback,
+  sharing,
+  sharedFeedback,
+  onSave,
+  onShare,
+}: OutfitActionBarProps) {
+  return (
+    <div className="flex items-center gap-2.5">
+      <button
+        type="button"
+        disabled={saving}
+        onClick={onSave}
+        className="flex min-h-[50px] flex-1 items-center justify-center gap-2 rounded-2xl bg-light-primary px-5 text-sm font-semibold text-light-on-primary disabled:opacity-50 dark:bg-dark-primary dark:text-dark-on-primary"
+      >
+        <Icon name={savedFeedback ? "check" : "bookmark_add"} className="h-5 w-5" />
+        {saving ? "Saving…" : savedFeedback ? "Saved to Lookbook" : "Save to Lookbook"}
+      </button>
+      <button
+        type="button"
+        disabled={sharing}
+        onClick={onShare}
+        aria-label={
+          sharing ? "Preparing outfit image" : sharedFeedback ? "Outfit shared" : "Share outfit"
+        }
+        title="Share outfit"
+        className="flex h-[50px] w-[50px] shrink-0 items-center justify-center rounded-2xl border border-light-outline bg-light-surface text-light-on-surface transition disabled:opacity-50 dark:border-dark-outline dark:bg-dark-surface dark:text-dark-on-surface"
+      >
+        {sharing ? (
+          <Icon name="refresh" className="h-5 w-5 animate-spin" />
+        ) : (
+          <Icon name={sharedFeedback ? "check" : "share"} className="h-5 w-5" />
+        )}
+      </button>
+    </div>
+  );
+}
+
 export function StyleMeScreen({ onOpenSettings }: StyleMeScreenProps) {
   const { workspace, state } = useWorkspace();
   const {
@@ -203,11 +252,22 @@ export function StyleMeScreen({ onOpenSettings }: StyleMeScreenProps) {
   const [breakdownOpen, setBreakdownOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [savedFeedback, setSavedFeedback] = useState(false);
+  const [sharing, setSharing] = useState(false);
+  const [sharedFeedback, setSharedFeedback] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const initializedRef = useRef(schemas.length > 0);
   const generateSeqRef = useRef(0);
   const debounceTimerRef = useRef<number | null>(null);
+  const shareFeedbackTimerRef = useRef<number | null>(null);
+
+  const clearShareFeedback = useCallback(() => {
+    if (shareFeedbackTimerRef.current !== null) {
+      window.clearTimeout(shareFeedbackTimerRef.current);
+      shareFeedbackTimerRef.current = null;
+    }
+    setSharedFeedback(false);
+  }, []);
 
   const clearPendingGenerate = useCallback(() => {
     if (debounceTimerRef.current !== null) {
@@ -216,7 +276,15 @@ export function StyleMeScreen({ onOpenSettings }: StyleMeScreenProps) {
     }
   }, []);
 
-  useEffect(() => clearPendingGenerate, [clearPendingGenerate]);
+  useEffect(() => {
+    return () => {
+      clearPendingGenerate();
+      if (shareFeedbackTimerRef.current !== null) {
+        window.clearTimeout(shareFeedbackTimerRef.current);
+        shareFeedbackTimerRef.current = null;
+      }
+    };
+  }, [clearPendingGenerate]);
 
   // Load schema-driven conditions once (cached in workspace)
   useEffect(() => {
@@ -253,6 +321,7 @@ export function StyleMeScreen({ onOpenSettings }: StyleMeScreenProps) {
       const seq = ++generateSeqRef.current;
       setError(null);
       setSavedFeedback(false);
+      clearShareFeedback();
       setGenerating(true);
       try {
         const res = await workspace.generateOutfits({
@@ -384,6 +453,7 @@ export function StyleMeScreen({ onOpenSettings }: StyleMeScreenProps) {
         const nextOutfit = res.alternatives[0];
         setOutfits((prev) => prev.map((o, idx) => (idx === currentIdx ? nextOutfit : o)));
         setSavedFeedback(false);
+        clearShareFeedback();
       }
     } catch (err) {
       setError(getErrorMessage(err, "No alternate garment for that slot."));
@@ -417,6 +487,27 @@ export function StyleMeScreen({ onOpenSettings }: StyleMeScreenProps) {
       setError(getErrorMessage(err, "Could not save outfit."));
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleShareOutfit = async () => {
+    if (!activeOutfit || sortedSlots.length === 0 || sharing) return;
+    setError(null);
+    clearShareFeedback();
+    setSharing(true);
+    try {
+      const outcome = await shareOutfit(sortedSlots.map(([, garment]) => garment));
+      if (outcome === "shared" || outcome === "downloaded") {
+        setSharedFeedback(true);
+        shareFeedbackTimerRef.current = window.setTimeout(() => {
+          shareFeedbackTimerRef.current = null;
+          setSharedFeedback(false);
+        }, 2500);
+      }
+    } catch (err) {
+      setError(getErrorMessage(err, "Could not create outfit image."));
+    } finally {
+      setSharing(false);
     }
   };
 
@@ -996,6 +1087,7 @@ export function StyleMeScreen({ onOpenSettings }: StyleMeScreenProps) {
             onSelectIndex={(nextIdx) => {
               setCurrentIdx(Math.max(0, Math.min(outfits.length - 1, nextIdx)));
               setSavedFeedback(false);
+              clearShareFeedback();
             }}
           />
 
@@ -1114,16 +1206,15 @@ export function StyleMeScreen({ onOpenSettings }: StyleMeScreenProps) {
             ) : null}
           </section>
 
-          {/* Save to Lookbook */}
-          <button
-            type="button"
-            disabled={saving}
-            onClick={() => void handleSaveOutfit()}
-            className="flex min-h-[50px] w-full items-center justify-center gap-2 rounded-2xl bg-light-primary px-5 text-sm font-semibold text-light-on-primary disabled:opacity-50 dark:bg-dark-primary dark:text-dark-on-primary"
-          >
-            <Icon name={savedFeedback ? "check" : "bookmark_add"} className="h-5 w-5" />
-            {saving ? "Saving…" : savedFeedback ? "Saved to Lookbook" : "Save to Lookbook"}
-          </button>
+          {/* Save to Lookbook & Share */}
+          <OutfitActionBar
+            saving={saving}
+            savedFeedback={savedFeedback}
+            sharing={sharing}
+            sharedFeedback={sharedFeedback}
+            onSave={() => void handleSaveOutfit()}
+            onShare={() => void handleShareOutfit()}
+          />
         </div>
       ) : !generating ? (
         <div className="rounded-3xl border border-light-outline bg-light-surface p-6 text-center text-sm text-light-on-surface-variant dark:border-dark-outline dark:bg-dark-surface dark:text-dark-on-surface-variant">

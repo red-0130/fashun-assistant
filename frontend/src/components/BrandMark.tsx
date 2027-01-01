@@ -5,10 +5,10 @@ export interface BrandSymbolProps {
   decorative?: boolean;
 }
 
-const DRAPED_F_STANDARD =
+export const DRAPED_F_STANDARD =
   "M 48 26 H 208 V 70 H 96 V 226 H 48 Z M 114 102 H 194 A 80 80 0 0 1 114 182 Z";
 
-const DRAPED_F_THIN =
+export const DRAPED_F_THIN =
   "M 49 27 H 207 V 69 H 95 V 225 H 49 Z M 115 103 H 193 A 78 78 0 0 1 115 181 Z";
 
 const DRAPED_F_SMALL =

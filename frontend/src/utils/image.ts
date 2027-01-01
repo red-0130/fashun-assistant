@@ -19,14 +19,14 @@ export function clampCropBox(box: CropBox): CropBox {
   return { x, y, w, h };
 }
 
-interface DecodedImage {
+export interface DecodedImage {
   source: CanvasImageSource;
   width: number;
   height: number;
   cleanup: () => void;
 }
 
-async function decodeBlob(file: Blob): Promise<DecodedImage> {
+export async function decodeBlob(file: Blob): Promise<DecodedImage> {
   if (typeof createImageBitmap === "function") {
     try {
       const bitmap = await createImageBitmap(file);

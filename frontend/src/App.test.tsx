@@ -18,6 +18,7 @@ import { SettingsScreen } from "./screens/SettingsScreen";
 import {
   countModifiedConditions,
   OutfitSelectionBar,
+  OutfitActionBar,
   StyleMeScreen,
 } from "./screens/StyleMeScreen";
 import {
@@ -802,5 +803,52 @@ describe("OutfitSelectionBar", () => {
     expect(html).toContain("Partial");
     const disabledBtns = html.match(/disabled=""/g) ?? [];
     expect(disabledBtns).toHaveLength(2);
+  });
+});
+
+describe("OutfitActionBar", () => {
+  test("renders Save to Lookbook with Share icon button beside it", () => {
+    const html = renderToStaticMarkup(
+      <OutfitActionBar
+        saving={false}
+        savedFeedback={false}
+        sharing={false}
+        sharedFeedback={false}
+        onSave={() => {}}
+        onShare={() => {}}
+      />,
+    );
+
+    expect(html).toContain("Save to Lookbook");
+    expect(html).toContain('aria-label="Share outfit"');
+    expect(html).not.toContain('disabled=""');
+  });
+
+  test("disables share button with spinner while sharing and shows check feedback when shared", () => {
+    const sharingHtml = renderToStaticMarkup(
+      <OutfitActionBar
+        saving={false}
+        savedFeedback={false}
+        sharing={true}
+        sharedFeedback={false}
+        onSave={() => {}}
+        onShare={() => {}}
+      />,
+    );
+    expect(sharingHtml).toContain('aria-label="Preparing outfit image"');
+    expect(sharingHtml).toContain("animate-spin");
+    expect(sharingHtml).toContain('disabled=""');
+
+    const sharedHtml = renderToStaticMarkup(
+      <OutfitActionBar
+        saving={false}
+        savedFeedback={false}
+        sharing={false}
+        sharedFeedback={true}
+        onSave={() => {}}
+        onShare={() => {}}
+      />,
+    );
+    expect(sharedHtml).toContain('aria-label="Outfit shared"');
   });
 });

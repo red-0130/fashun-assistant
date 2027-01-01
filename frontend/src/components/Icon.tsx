@@ -34,7 +34,8 @@ export type IconName =
   | "link"
   | "chevron_left"
   | "chevron_right"
-  | "star";
+  | "star"
+  | "share";
 
 interface IconProps {
   name: IconName;
@@ -241,6 +242,13 @@ function renderPaths(name: IconName, filled: boolean): ReactNode {
           d="M12 3.2l2.6 5.3 5.9.9-4.3 4.1 1 5.9L12 16.6l-5.2 2.8 1-5.9-4.3-4.1 5.9-.9L12 3.2z"
           fill={fillProp}
         />
+      );
+    case "share":
+      return (
+        <>
+          <path d="M12 15V3.5M8 7.5L12 3.5l4 4" />
+          <path d="M5 12v6.5A1.5 1.5 0 0 0 6.5 20h11a1.5 1.5 0 0 0 1.5-1.5V12" />
+        </>
       );
   }
 }
