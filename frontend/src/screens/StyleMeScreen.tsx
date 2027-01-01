@@ -21,6 +21,101 @@ export interface StyleMeScreenProps {
   onOpenSettings: () => void;
 }
 
+export interface OutfitSelectionBarProps {
+  currentIndex: number;
+  total: number;
+  score: number;
+  isComplete?: boolean;
+  onSelectIndex: (index: number) => void;
+}
+
+function getScoreTierClasses(roundedScore: number): string {
+  if (roundedScore >= 80) {
+    return "bg-light-success-container text-light-on-success-container dark:bg-dark-success-container dark:text-dark-on-success-container";
+  }
+  if (roundedScore >= 60) {
+    return "bg-light-warning-container text-light-on-warning-container dark:bg-dark-warning-container dark:text-dark-on-warning-container";
+  }
+  return "bg-light-error-container text-light-on-error-container dark:bg-dark-error-container dark:text-dark-on-error-container";
+}
+
+export function OutfitSelectionBar({
+  currentIndex,
+  total,
+  score,
+  isComplete = true,
+  onSelectIndex,
+}: OutfitSelectionBarProps) {
+  const roundedScore = Math.round(score);
+  return (
+    <div className="flex items-center justify-between gap-2 rounded-2xl border border-light-outline bg-light-surface px-3 py-2.5 shadow-sm dark:border-dark-outline dark:bg-dark-surface">
+      <div className="flex min-w-0 items-center gap-2.5">
+        <button
+          type="button"
+          disabled={currentIndex <= 0}
+          onClick={() => onSelectIndex(currentIndex - 1)}
+          aria-label="Previous outfit"
+          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-light-outline text-light-on-surface disabled:opacity-40 dark:border-dark-outline dark:text-dark-on-surface"
+        >
+          <Icon name="chevron_left" className="h-4 w-4" />
+        </button>
+        <div className="flex min-w-0 flex-col items-center gap-1">
+          <div className="flex items-center gap-1.5">
+            <p className="whitespace-nowrap font-headline text-sm font-semibold tabular-nums">
+              Outfit {currentIndex + 1} of {total}
+            </p>
+            {isComplete === false ? (
+              <span className="rounded-full bg-light-warning-container px-1.5 py-0.5 text-[10px] font-semibold leading-none text-light-on-warning-container dark:bg-dark-warning-container dark:text-dark-on-warning-container">
+                Partial
+              </span>
+            ) : null}
+          </div>
+          {total > 1 ? (
+            <div role="group" aria-label="Select outfit" className="flex items-center">
+              {Array.from({ length: total }, (_, idx) => {
+                const isActive = idx === currentIndex;
+                return (
+                  <button
+                    key={idx}
+                    type="button"
+                    onClick={() => onSelectIndex(idx)}
+                    aria-label={`Outfit ${idx + 1} of ${total}`}
+                    aria-current={isActive ? "true" : undefined}
+                    className="flex h-4 items-center justify-center rounded-full px-[3px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary dark:focus-visible:ring-dark-primary"
+                  >
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full transition-colors ${
+                        isActive
+                          ? "bg-light-primary dark:bg-dark-primary"
+                          : "bg-stone-300 hover:bg-stone-400 dark:bg-stone-600 dark:hover:bg-stone-500"
+                      }`}
+                    />
+                  </button>
+                );
+              })}
+            </div>
+          ) : null}
+        </div>
+        <button
+          type="button"
+          disabled={currentIndex >= total - 1}
+          onClick={() => onSelectIndex(currentIndex + 1)}
+          aria-label="Next outfit"
+          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-light-outline text-light-on-surface disabled:opacity-40 dark:border-dark-outline dark:text-dark-on-surface"
+        >
+          <Icon name="chevron_right" className="h-4 w-4" />
+        </button>
+      </div>
+      <span
+        className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-1 text-xs font-semibold tabular-nums ${getScoreTierClasses(roundedScore)}`}
+      >
+        <Icon name="star" className="h-3.5 w-3.5 shrink-0" filled />
+        <span>{roundedScore}/100</span>
+      </span>
+    </div>
+  );
+}
+
 const SLOT_ORDER = [
   "headwear",
   "outerwear",
@@ -893,35 +988,16 @@ export function StyleMeScreen({ onOpenSettings }: StyleMeScreenProps) {
       ) : activeOutfit ? (
         <div className="space-y-4">
           {/* Variant stepper */}
-          <div className="flex items-center justify-between gap-2 rounded-2xl border border-light-outline bg-light-surface px-3 py-2 dark:border-dark-outline dark:bg-dark-surface">
-            <button
-              type="button"
-              disabled={currentIdx <= 0}
-              onClick={() => setCurrentIdx((i) => Math.max(0, i - 1))}
-              aria-label="Previous outfit"
-              className="flex h-11 w-11 items-center justify-center rounded-xl border border-light-outline disabled:opacity-40 dark:border-dark-outline"
-            >
-              <Icon name="arrow_back" className="h-4 w-4" />
-            </button>
-            <div className="text-center">
-              <p className="font-headline text-sm font-semibold tabular-nums">
-                Outfit {currentIdx + 1} of {outfits.length}
-              </p>
-              <p className="text-xs text-light-on-surface-variant tabular-nums dark:text-dark-on-surface-variant">
-                Score {Math.round(activeOutfit.total_score)}/100
-                {activeOutfit.is_complete ? "" : " · Partial"}
-              </p>
-            </div>
-            <button
-              type="button"
-              disabled={currentIdx >= outfits.length - 1}
-              onClick={() => setCurrentIdx((i) => Math.min(outfits.length - 1, i + 1))}
-              aria-label="Next outfit"
-              className="flex h-11 w-11 items-center justify-center rounded-xl border border-light-outline disabled:opacity-40 dark:border-dark-outline"
-            >
-              <Icon name="arrow_back" className="h-4 w-4 rotate-180" />
-            </button>
-          </div>
+          <OutfitSelectionBar
+            currentIndex={currentIdx}
+            total={outfits.length}
+            score={activeOutfit.total_score}
+            isComplete={activeOutfit.is_complete}
+            onSelectIndex={(nextIdx) => {
+              setCurrentIdx(Math.max(0, Math.min(outfits.length - 1, nextIdx)));
+              setSavedFeedback(false);
+            }}
+          />
 
           {/* Stacked outfit layer rows */}
           <div className="space-y-2.5">

@@ -15,7 +15,11 @@ import { AuthScreen } from "./screens/AuthScreen";
 import { ClosetScreen } from "./screens/ClosetScreen";
 import { GarmentEditSheet } from "./screens/GarmentEditSheet";
 import { SettingsScreen } from "./screens/SettingsScreen";
-import { countModifiedConditions, StyleMeScreen } from "./screens/StyleMeScreen";
+import {
+  countModifiedConditions,
+  OutfitSelectionBar,
+  StyleMeScreen,
+} from "./screens/StyleMeScreen";
 import {
   buildGarmentPayload,
   diffRefinedAttributes,
@@ -727,5 +731,76 @@ describe("StyleMeScreen header and compact filters", () => {
 
     expect(html).toContain("<span>Filters</span><span");
     expect(html).toContain(">2</span>");
+  });
+});
+
+describe("OutfitSelectionBar", () => {
+  test("renders multi-outfit stepper with clickable dots and high-tier score pill", () => {
+    const html = renderToStaticMarkup(
+      <OutfitSelectionBar
+        currentIndex={0}
+        total={8}
+        score={83}
+        isComplete={true}
+        onSelectIndex={() => {}}
+      />,
+    );
+
+    expect(html).toContain("Outfit 1 of 8");
+    expect(html).toMatch(/disabled=""[^>]*aria-label="Previous outfit"|aria-label="Previous outfit"[^>]*disabled=""/);
+    expect(html).toContain('aria-label="Next outfit"');
+    expect(html).not.toMatch(/disabled=""[^>]*aria-label="Next outfit"|aria-label="Next outfit"[^>]*disabled=""/);
+    expect(html).toContain('role="group"');
+    const dotMatches = html.match(/aria-label="Outfit \d+ of 8"/g) ?? [];
+    expect(dotMatches).toHaveLength(8);
+    expect(html).toContain('aria-current="true"');
+    expect(html).toContain("83/100");
+    expect(html).toContain("success-container");
+    expect(html).not.toContain("Partial");
+    expect(html).toMatch(/<span[^>]*success-container[^>]*>[\s\S]*?83\/100<\/span><\/span>/);
+  });
+
+  test("maps score tiers across rounding boundaries", () => {
+    const highRounded = renderToStaticMarkup(
+      <OutfitSelectionBar currentIndex={0} total={3} score={79.6} onSelectIndex={() => {}} />,
+    );
+    expect(highRounded).toContain("80/100");
+    expect(highRounded).toContain("success-container");
+
+    const midHigh = renderToStaticMarkup(
+      <OutfitSelectionBar currentIndex={0} total={3} score={79} onSelectIndex={() => {}} />,
+    );
+    expect(midHigh).toContain("79/100");
+    expect(midHigh).toContain("warning-container");
+
+    const midLow = renderToStaticMarkup(
+      <OutfitSelectionBar currentIndex={0} total={3} score={60} onSelectIndex={() => {}} />,
+    );
+    expect(midLow).toContain("60/100");
+    expect(midLow).toContain("warning-container");
+
+    const low = renderToStaticMarkup(
+      <OutfitSelectionBar currentIndex={0} total={3} score={59} onSelectIndex={() => {}} />,
+    );
+    expect(low).toContain("59/100");
+    expect(low).toContain("error-container");
+  });
+
+  test("hides dots and disables navigation for single outfit, shows Partial badge when incomplete", () => {
+    const html = renderToStaticMarkup(
+      <OutfitSelectionBar
+        currentIndex={0}
+        total={1}
+        score={72}
+        isComplete={false}
+        onSelectIndex={() => {}}
+      />,
+    );
+
+    expect(html).toContain("Outfit 1 of 1");
+    expect(html).not.toContain('role="group"');
+    expect(html).toContain("Partial");
+    const disabledBtns = html.match(/disabled=""/g) ?? [];
+    expect(disabledBtns).toHaveLength(2);
   });
 });

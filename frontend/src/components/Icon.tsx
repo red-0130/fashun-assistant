@@ -31,7 +31,10 @@ export type IconName =
   | "wifi_off"
   | "upload"
   | "tune"
-  | "link";
+  | "link"
+  | "chevron_left"
+  | "chevron_right"
+  | "star";
 
 interface IconProps {
   name: IconName;
@@ -227,6 +230,17 @@ function renderPaths(name: IconName, filled: boolean): ReactNode {
           <path d="M10 13a4.5 4.5 0 0 0 6.4 0l2.6-2.6a4.5 4.5 0 0 0-6.4-6.4L11 5.6" />
           <path d="M14 11a4.5 4.5 0 0 0-6.4 0L5 13.6a4.5 4.5 0 0 0 6.4 6.4L13 18.4" />
         </>
+      );
+    case "chevron_left":
+      return <path d="M15 6l-6 6 6 6" />;
+    case "chevron_right":
+      return <path d="M9 6l6 6-6 6" />;
+    case "star":
+      return (
+        <path
+          d="M12 3.2l2.6 5.3 5.9.9-4.3 4.1 1 5.9L12 16.6l-5.2 2.8 1-5.9-4.3-4.1 5.9-.9L12 3.2z"
+          fill={fillProp}
+        />
       );
   }
 }
