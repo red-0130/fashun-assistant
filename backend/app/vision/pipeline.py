@@ -4,7 +4,7 @@ import asyncio
 import os
 import socket
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from io import BytesIO
 from typing import TYPE_CHECKING, Any
@@ -13,14 +13,14 @@ import httpx
 import numpy as np
 from PIL import Image
 
-from app.vision.color_oklch import extract_palette_and_pattern
+from app.vision.color_oklch import extract_palette_and_pattern, recalibrate_cutout_colors
 from app.vision.fashion_clip import (
     classify_garment,
     encode_text_embedding,
     load_prompt_banks,
 )
 from app.vision.ingest import apply_crop_box, fetch_image_from_url, sanitize_image
-from app.vision.segmentation import build_cutouts, segment_garment
+from app.vision.segmentation import build_cutouts, encode_webp, segment_garment
 
 if TYPE_CHECKING:
     from app.config import Settings
@@ -157,6 +157,8 @@ class VisionRuntime:
         self,
         original_img: Image.Image,
         crop_box: dict[str, float] | None,
+        *,
+        target_colors: Sequence[Mapping[str, Any]] | None = None,
     ) -> ScanDraftResult:
         cropped = apply_crop_box(original_img, crop_box)
         load_session = (
@@ -164,6 +166,12 @@ class VisionRuntime:
         )
         seg = segment_garment(cropped, load_session=load_session)
         cutout_webp, thumb_webp, rgba = build_cutouts(cropped, seg.mask)
+        if target_colors:
+            calibrated = recalibrate_cutout_colors(rgba, target_colors)
+            if calibrated is not rgba:
+                rgba = calibrated
+                cutout_webp = encode_webp(rgba, 1024)
+                thumb_webp = encode_webp(rgba, 256)
         palette, pattern_hint, pattern_boost = extract_palette_and_pattern(rgba)
 
         clip_artifacts = self._load_clip_artifacts()
@@ -257,12 +265,21 @@ class VisionRuntime:
     ) -> ScanDraftResult:
         return await asyncio.to_thread(self._recrop_sync, original_webp, crop_box)
 
-    def _segment_flattened_sync(self, raw_bytes: bytes) -> ScanDraftResult:
+    def _segment_flattened_sync(
+        self,
+        raw_bytes: bytes,
+        target_colors: Sequence[Mapping[str, Any]] | None = None,
+    ) -> ScanDraftResult:
         img, _ = sanitize_image(raw_bytes)
-        return self._run_draft_sync(img, None)
+        return self._run_draft_sync(img, None, target_colors=target_colors)
 
-    async def segment_flattened(self, raw_bytes: bytes) -> ScanDraftResult:
-        return await asyncio.to_thread(self._segment_flattened_sync, raw_bytes)
+    async def segment_flattened(
+        self,
+        raw_bytes: bytes,
+        *,
+        target_colors: Sequence[Mapping[str, Any]] | None = None,
+    ) -> ScanDraftResult:
+        return await asyncio.to_thread(self._segment_flattened_sync, raw_bytes, target_colors)
 
     def encode_text_context(self, text: str) -> np.ndarray:
         """Return cached read-only L2-normalized 512-d float32 text embedding."""

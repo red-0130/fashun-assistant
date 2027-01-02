@@ -190,15 +190,19 @@ async def flatten_staged_scan(
         raise GarmentNotFoundError("Original scan image not found") from exc
 
     attrs = scan.extracted_attributes_json or {}
+    is_fixture = attrs.get("seg_source") == "fixture_bg"
+    raw_colors = attrs.get("colors") if isinstance(attrs.get("colors"), list) else []
+    target_colors = raw_colors[:1] if is_fixture else raw_colors
     generated_bytes = await image_gen.flatten_garment(
         session,
         user,
         orig_bytes,
         crop_box=scan.crop_box_json,
-        category=str(attrs.get("category") or "") or None,
+        category=None if is_fixture else (str(attrs.get("category") or "") or None),
         name=str(attrs.get("name") or "") or None,
+        colors=target_colors or None,
     )
-    draft = await vision.segment_flattened(generated_bytes)
+    draft = await vision.segment_flattened(generated_bytes, target_colors=target_colors or None)
     await storage.put(scan.cutout_image_key, draft.cutout_webp, content_type="image/webp")
     await storage.put(scan.thumb_image_key, draft.thumb_webp, content_type="image/webp")
     scan.embedding = draft.embedding

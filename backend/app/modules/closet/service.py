@@ -172,6 +172,7 @@ async def flatten_garment(
     except (FileNotFoundError, ValueError) as exc:
         raise GarmentNotFoundError("Original garment image not found") from exc
 
+    target_colors = list(garment.colors_json or [])
     generated_bytes = await image_gen.flatten_garment(
         session,
         user,
@@ -179,8 +180,9 @@ async def flatten_garment(
         crop_box=garment.crop_box_json,
         category=garment.category,
         name=garment.name,
+        colors=target_colors or None,
     )
-    draft = await vision.segment_flattened(generated_bytes)
+    draft = await vision.segment_flattened(generated_bytes, target_colors=target_colors or None)
     await storage.put(garment.cutout_image_key, draft.cutout_webp, content_type="image/webp")
     await storage.put(garment.thumb_image_key, draft.thumb_webp, content_type="image/webp")
     garment.embedding = draft.embedding

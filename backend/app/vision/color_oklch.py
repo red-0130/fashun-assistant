@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 import numpy as np
@@ -394,3 +395,84 @@ def estimate_pattern_signal(
     arr = np.asarray(rgba.convert("RGBA"))
     interior_mask = _compute_interior_mask(arr)
     return _estimate_pattern_from_array(arr, interior_mask, palette)
+
+
+def recalibrate_cutout_colors(
+    rgba: Image.Image, target_colors: Sequence[Mapping[str, Any]] | None
+) -> Image.Image:
+    """Gently align a flattened garment cutout's dominant OKLab tone to its source palette.
+
+    Uses a power curve on OKLab lightness (preserving pure black/white trims and logos) and
+    a midtone-weighted bounded chroma shift so diffusion relighting cannot wash out colors.
+    """
+    if not target_colors:
+        return rgba
+
+    primary = target_colors[0]
+    if "l" in primary and "c" in primary and "h" in primary:
+        l_t = float(primary["l"])
+        c_t = float(primary["c"])
+        h_t = float(primary["h"])
+    elif primary.get("hex"):
+        try:
+            norm = hex_to_oklch_color(str(primary["hex"]), float(primary.get("ratio", 1.0)))
+        except ValueError:
+            return rgba
+        l_t, c_t, h_t = float(norm["l"]), float(norm["c"]), float(norm["h"])
+    else:
+        return rgba
+
+    if "ratio" in primary and float(primary["ratio"]) < 0.45:
+        return rgba
+    if not (0.12 < l_t < 0.90):
+        return rgba
+
+    gen_palette = extract_palette(rgba)
+    if not gen_palette:
+        return rgba
+    gen = gen_palette[0]
+    l_g = float(gen["l"])
+    c_g = float(gen["c"])
+    h_g = float(gen["h"])
+    if float(gen.get("ratio", 0.0)) < 0.45 or not (0.12 < l_g < 0.92):
+        return rgba
+
+    # Avoid cross-shifting unrelated chromatic hues on multi-color garments.
+    if c_t >= 0.06 and c_g >= 0.06:
+        dh = abs(((h_t - h_g + 180.0) % 360.0) - 180.0)
+        if dh > 65.0:
+            return rgba
+
+    a_t = c_t * math.cos(math.radians(h_t))
+    b_t = c_t * math.sin(math.radians(h_t))
+    a_g = c_g * math.cos(math.radians(h_g))
+    b_g = c_g * math.sin(math.radians(h_g))
+    da, db = a_t - a_g, b_t - b_g
+    mag = math.hypot(da, db)
+    if abs(l_t - l_g) < 0.02 and mag < 0.015:
+        return rgba
+
+    arr = np.asarray(rgba.convert("RGBA"), dtype=np.uint8).copy()
+    fg = arr[..., 3] > 0
+    if not np.any(fg):
+        return rgba
+
+    rgb = arr[fg, :3].astype(np.float64) / 255.0
+    lab = srgb_to_oklab(rgb)
+
+    gamma = max(0.45, min(2.5, math.log(l_t) / math.log(l_g)))
+    l_new = np.clip(np.power(np.clip(lab[:, 0], 0.0, 1.0), gamma), 0.0, 1.0)
+
+    if mag > 0.06:
+        scale = 0.06 / mag
+        da *= scale
+        db *= scale
+
+    ref_w = max(0.25, math.sin(math.pi * l_t))
+    shift_w = np.clip(np.sin(math.pi * l_new) / ref_w, 0.0, 1.0)
+    a_new = lab[:, 1] + da * shift_w
+    b_new = lab[:, 2] + db * shift_w
+
+    srgb_new = np.clip(oklab_to_srgb(np.stack([l_new, a_new, b_new], axis=-1)), 0.0, 1.0)
+    arr[fg, :3] = np.round(srgb_new * 255.0).astype(np.uint8)
+    return Image.fromarray(arr, mode="RGBA")

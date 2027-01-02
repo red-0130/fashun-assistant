@@ -482,8 +482,8 @@ describe("Garment edit and delete-move", () => {
     expect(editFlatHtml).toContain("Restore Original");
   });
 
-  test("renders app version v1.4.0 in desktop App sidebar and SettingsScreen footer", () => {
-    expect(version).toBe("1.4.0");
+  test("renders app version v1.4.1 in desktop App sidebar and SettingsScreen footer", () => {
+    expect(version).toBe("1.4.1");
     const user: User = {
       id: "u-1",
       email: "alex@example.com",

@@ -359,3 +359,43 @@ async def test_garment_flatten_url_response_restore_and_error_cases(
             assert err_b64.status_code == 502
     finally:
         await app.state.engine.dispose()
+
+
+def test_flatten_prompt_includes_color_anchor_and_recalibration_preserves_trims() -> None:
+    import numpy as np
+
+    from app.image_gen import build_flatten_prompt
+    from app.vision.color_oklch import (
+        extract_palette,
+        hex_to_oklch_color,
+        recalibrate_cutout_colors,
+    )
+
+    charcoal = hex_to_oklch_color("#575554", 1.0)
+    prompt = build_flatten_prompt(category="sweatpants", colors=[charcoal])
+    assert "medium-dark gray (#575554)" in prompt
+    assert "STRICT COLOR ACCURACY" in prompt
+
+    # Synthetic washed-out light grey garment cutout with black trim + white logo
+    arr = np.zeros((100, 100, 4), dtype=np.uint8)
+    arr[10:90, 10:90] = (156, 156, 156, 255)  # washed-out #9c9c9c body
+    arr[15:85, 12:18] = (0, 0, 0, 255)  # pure black side stripe
+    arr[14:20, 45:55] = (255, 255, 255, 255)  # pure white logo
+    cutout = Image.fromarray(arr, mode="RGBA")
+
+    calibrated = recalibrate_cutout_colors(cutout, [charcoal])
+    cal_palette = extract_palette(calibrated)
+    assert abs(cal_palette[0]["l"] - charcoal["l"]) < 0.03
+
+    cal_arr = np.asarray(calibrated)
+    # Pure black trim stays black and pure white logo stays white
+    assert tuple(cal_arr[50, 15, :3]) == (0, 0, 0)
+    assert tuple(cal_arr[17, 50, :3]) == (255, 255, 255)
+
+    # Guard: unrelated chromatic hue mismatch (e.g. blue target vs bright red body) is skipped
+    red_arr = np.zeros((64, 64, 4), dtype=np.uint8)
+    red_arr[8:56, 8:56] = (210, 40, 40, 255)
+    red_cutout = Image.fromarray(red_arr, mode="RGBA")
+    blue_target = hex_to_oklch_color("#2050c0", 1.0)
+    skipped = recalibrate_cutout_colors(red_cutout, [blue_target])
+    assert skipped is red_cutout

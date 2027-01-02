@@ -3,7 +3,9 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+from collections.abc import Mapping, Sequence
 from io import BytesIO
+from typing import Any
 
 import httpx
 from PIL import Image
@@ -12,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import Settings
 from app.core.security import decrypt_secret
 from app.db.models import User, UserImageGenConfig
+from app.vision.color_oklch import hex_to_oklch_color
 from app.vision.ingest import MAX_UPLOAD_BYTES, apply_crop_box
 
 
@@ -24,15 +27,68 @@ class ImageGenError(RuntimeError):
         super().__init__(detail)
 
 
-def build_flatten_prompt(category: str | None = None, name: str | None = None) -> str:
+def _describe_color_swatch(swatch: Mapping[str, Any]) -> str:
+    raw_hex = str(swatch.get("hex") or "").strip().lower()
+    l_val = swatch.get("l")
+    family = str(swatch.get("family") or "").replace("_", " ").strip()
+    if (l_val is None or not family) and raw_hex:
+        try:
+            norm = hex_to_oklch_color(raw_hex, float(swatch.get("ratio", 1.0)))
+            l_val = norm["l"]
+            family = str(norm["family"]).replace("_", " ").strip()
+            raw_hex = str(norm["hex"]).lower()
+        except ValueError:
+            pass
+    shade = ""
+    if l_val is not None and family not in ("black", "white"):
+        l = float(l_val)
+        if l < 0.30:
+            shade = "very dark"
+        elif l < 0.43:
+            shade = "dark"
+        elif l < 0.56:
+            shade = "medium-dark"
+        elif l < 0.72:
+            shade = "medium"
+        elif l < 0.86:
+            shade = "light"
+        else:
+            shade = "very light"
+    name = f"{shade} {family}".strip() if family else shade
+    if name and raw_hex:
+        return f"{name} ({raw_hex})"
+    return name or raw_hex
+
+
+def build_flatten_prompt(
+    category: str | None = None,
+    name: str | None = None,
+    colors: Sequence[Mapping[str, Any]] | None = None,
+) -> str:
     label = (name or "").strip() or (category or "").replace("_", " ").strip()
     subject = f"the {label}" if label else "the garment"
+    color_parts: list[str] = []
+    if colors:
+        primary_desc = _describe_color_swatch(colors[0])
+        if primary_desc:
+            color_parts.append(primary_desc)
+        for sw in colors[1:2]:
+            if float(sw.get("ratio", 0.0)) >= 0.25:
+                desc = _describe_color_swatch(sw)
+                if desc and desc not in color_parts:
+                    color_parts.append(desc)
+    color_anchor = (
+        f" (garment color: {', '.join(color_parts)})" if color_parts else ""
+    )
     return (
         f"Remake {subject} from this photo as a clean, completely flattened, unwrinkled, "
         "symmetrical full-view front flat-lay product photograph centered on a plain solid "
-        "white background. Preserve the exact colors, fabric texture, pattern, prints, logos, "
-        "stitching, and hardware. Remove any person, mannequin, hanger, hands, background, "
-        "and props, showing only the complete flattened garment."
+        "white background. STRICT COLOR ACCURACY: faithfully match the exact original fabric "
+        f"color, darkness, hue, and saturation from the source photo{color_anchor}. Do NOT "
+        "lighten, brighten, bleach, overexpose, wash out, or shift the color tone under "
+        "studio lighting. Preserve the exact colors of all trims, fabric texture, pattern, "
+        "prints, logos, stitching, and hardware. Remove any person, mannequin, hanger, hands, "
+        "background, and props, showing only the complete flattened garment."
     )
 
 
@@ -112,6 +168,7 @@ class ImageGenService:
         crop_box: dict[str, float] | None = None,
         category: str | None = None,
         name: str | None = None,
+        colors: Sequence[Mapping[str, Any]] | None = None,
     ) -> bytes:
         cred = await self._resolve_credential(session, user)
         if cred is None:
@@ -122,7 +179,7 @@ class ImageGenService:
 
         png_bytes = await asyncio.to_thread(prepare_cropped_png, original_webp, crop_box)
         url = f"{base_url.rstrip('/')}/images/edits"
-        prompt = build_flatten_prompt(category=category, name=name)
+        prompt = build_flatten_prompt(category=category, name=name, colors=colors)
 
         try:
             async with httpx.AsyncClient(
@@ -140,10 +197,18 @@ class ImageGenService:
                 if resp.status_code == 429:
                     raise ImageGenError(502, "Image generation endpoint rate-limited the request")
                 if resp.status_code < 200 or resp.status_code >= 300:
-                    raise ImageGenError(
-                        502,
-                        f"Image generation endpoint failed with HTTP {resp.status_code}",
-                    )
+                    upstream_msg = ""
+                    try:
+                        err_body = resp.json()
+                        err_obj = err_body.get("error") if isinstance(err_body, dict) else None
+                        if isinstance(err_obj, dict) and isinstance(err_obj.get("message"), str):
+                            upstream_msg = err_obj["message"].strip()[:160]
+                    except ValueError:
+                        pass
+                    detail = f"Image generation endpoint failed with HTTP {resp.status_code}"
+                    if upstream_msg:
+                        detail = f"{detail}: {upstream_msg}"
+                    raise ImageGenError(502, detail)
 
                 try:
                     payload = resp.json()
