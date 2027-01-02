@@ -67,7 +67,7 @@ def create_app(
                 await task
             await engine.dispose()
 
-    app = FastAPI(title="Fashun Assistant API", version="1.3.0", lifespan=lifespan)
+    app = FastAPI(title="Fashun Assistant API", version="1.4.0", lifespan=lifespan)
 
     @app.exception_handler(GarmentValidationError)
     async def _handle_garment_validation(
