@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import or_, select
@@ -21,7 +22,9 @@ from app.core.garment import (
 )
 from app.core.storage import StorageBackend
 from app.db.models import Garment, User
+from app.image_gen import ImageGenService
 from app.llm import LLMService
+from app.vision import VisionRuntime
 
 
 async def list_garments(
@@ -153,6 +156,63 @@ async def refine_garment_ai(
         session, user, cutout_webp, current_attrs
     )
     return ai_status, (updated_attrs if updated_attrs is not None else current_attrs)
+
+
+async def flatten_garment(
+    session: AsyncSession,
+    storage: StorageBackend,
+    vision: VisionRuntime,
+    image_gen: ImageGenService,
+    user: User,
+    garment_id: uuid.UUID,
+) -> Garment:
+    garment = await get_owned_or_raise(session, Garment, garment_id, user.id)
+    try:
+        orig_bytes = await storage.get(garment.original_image_key)
+    except (FileNotFoundError, ValueError) as exc:
+        raise GarmentNotFoundError("Original garment image not found") from exc
+
+    generated_bytes = await image_gen.flatten_garment(
+        session,
+        user,
+        orig_bytes,
+        crop_box=garment.crop_box_json,
+        category=garment.category,
+        name=garment.name,
+    )
+    draft = await vision.segment_flattened(generated_bytes)
+    await storage.put(garment.cutout_image_key, draft.cutout_webp, content_type="image/webp")
+    await storage.put(garment.thumb_image_key, draft.thumb_webp, content_type="image/webp")
+    garment.embedding = draft.embedding
+    garment.image_flattened = True
+    garment.updated_at = datetime.now(UTC)
+    await session.commit()
+    await session.refresh(garment)
+    return garment
+
+
+async def restore_garment_original(
+    session: AsyncSession,
+    storage: StorageBackend,
+    vision: VisionRuntime,
+    user: User,
+    garment_id: uuid.UUID,
+) -> Garment:
+    garment = await get_owned_or_raise(session, Garment, garment_id, user.id)
+    try:
+        orig_bytes = await storage.get(garment.original_image_key)
+    except (FileNotFoundError, ValueError) as exc:
+        raise GarmentNotFoundError("Original garment image not found") from exc
+
+    draft = await vision.recrop_original(orig_bytes, crop_box=garment.crop_box_json)
+    await storage.put(garment.cutout_image_key, draft.cutout_webp, content_type="image/webp")
+    await storage.put(garment.thumb_image_key, draft.thumb_webp, content_type="image/webp")
+    garment.embedding = draft.embedding
+    garment.image_flattened = False
+    garment.updated_at = datetime.now(UTC)
+    await session.commit()
+    await session.refresh(garment)
+    return garment
 
 
 async def delete_garment(

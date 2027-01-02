@@ -4,6 +4,7 @@ import type {
   ConditionUISchema,
   Garment,
   GenerateOutfitsResponse,
+  ImageGenConfig,
   LLMStatus,
   RerollSlotResponse,
   SavedOutfit,
@@ -22,6 +23,7 @@ export interface InMemoryPortSeed {
   scans?: StagedScan[];
   conditions?: ConditionUISchema[];
   byok?: BYOKConfig | null;
+  imageGen?: ImageGenConfig | null;
   llmStatus?: LLMStatus;
   aiStatus?: {
     refineGarment?: string;
@@ -132,6 +134,7 @@ export function createInMemoryBackendPort(
   let scans: StagedScan[] = [...(seed.scans ?? [])];
   const conditions: ConditionUISchema[] = [...(seed.conditions ?? [])];
   let byok: BYOKConfig | null = seed.byok ? { ...seed.byok } : null;
+  let imageGen: ImageGenConfig | null = seed.imageGen ? { ...seed.imageGen } : null;
   let llmStatus: LLMStatus = { ...(seed.llmStatus ?? DEFAULT_LLM_STATUS) };
   const aiStatuses: NonNullable<InMemoryPortSeed["aiStatus"]> = {
     ...seed.aiStatus,
@@ -267,6 +270,30 @@ export function createInMemoryBackendPort(
           attributes: {},
         };
       },
+      async flatten(id) {
+        record("garments.flatten");
+        const existing = garments.find((g) => g.id === id);
+        if (!existing) throw new Error(`Garment not found: ${id}`);
+        const updated: Garment = {
+          ...existing,
+          image_flattened: true,
+          updated_at: new Date().toISOString(),
+        };
+        garments = garments.map((g) => (g.id === id ? updated : g));
+        return updated;
+      },
+      async restoreOriginal(id) {
+        record("garments.restoreOriginal");
+        const existing = garments.find((g) => g.id === id);
+        if (!existing) throw new Error(`Garment not found: ${id}`);
+        const updated: Garment = {
+          ...existing,
+          image_flattened: false,
+          updated_at: new Date().toISOString(),
+        };
+        garments = garments.map((g) => (g.id === id ? updated : g));
+        return updated;
+      },
     },
     scans: {
       async createFromFile(input) {
@@ -281,7 +308,11 @@ export function createInMemoryBackendPort(
         record("scans.crop");
         const existing = scans.find((s) => s.id === scanId);
         if (!existing) throw new Error(`Scan not found: ${scanId}`);
-        const updated: StagedScan = { ...existing, crop_box_json: cropBox };
+        const updated: StagedScan = {
+          ...existing,
+          crop_box_json: cropBox,
+          image_flattened: false,
+        };
         scans = scans.map((s) => (s.id === scanId ? updated : s));
         return updated;
       },
@@ -295,6 +326,22 @@ export function createInMemoryBackendPort(
           llm_refined: aiStatus === "enhanced",
           ai_status: aiStatus,
         };
+        scans = scans.map((s) => (s.id === scanId ? updated : s));
+        return updated;
+      },
+      async flatten(scanId) {
+        record("scans.flatten");
+        const existing = scans.find((s) => s.id === scanId);
+        if (!existing) throw new Error(`Scan not found: ${scanId}`);
+        const updated: StagedScan = { ...existing, image_flattened: true };
+        scans = scans.map((s) => (s.id === scanId ? updated : s));
+        return updated;
+      },
+      async restoreOriginal(scanId) {
+        record("scans.restoreOriginal");
+        const existing = scans.find((s) => s.id === scanId);
+        if (!existing) throw new Error(`Scan not found: ${scanId}`);
+        const updated: StagedScan = { ...existing, image_flattened: false };
         scans = scans.map((s) => (s.id === scanId ? updated : s));
         return updated;
       },
@@ -470,6 +517,30 @@ export function createInMemoryBackendPort(
         record("settings.clearByok");
         byok = null;
         llmStatus = { ...llmStatus, byok_configured: false };
+      },
+      async getImageGen() {
+        record("settings.getImageGen");
+        return imageGen ? { ...imageGen } : null;
+      },
+      async saveImageGen(input) {
+        record("settings.saveImageGen");
+        const hasKey = Boolean(input.api_key?.trim()) || Boolean(imageGen?.has_api_key);
+        imageGen = {
+          is_enabled: input.is_enabled,
+          base_url: input.base_url,
+          model_name: input.model_name,
+          has_api_key: hasKey,
+        };
+        llmStatus = {
+          ...llmStatus,
+          image_gen_configured: imageGen.is_enabled && imageGen.has_api_key,
+        };
+        return { ...imageGen };
+      },
+      async clearImageGen() {
+        record("settings.clearImageGen");
+        imageGen = null;
+        llmStatus = { ...llmStatus, image_gen_configured: false };
       },
     },
   };

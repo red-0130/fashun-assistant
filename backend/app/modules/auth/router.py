@@ -14,13 +14,21 @@ from app.core.security import (
     hash_password,
     verify_password,
 )
-from app.db.models import DEFAULT_CURRENCY, User, UserLLMConfig, normalize_currency_code
+from app.db.models import (
+    DEFAULT_CURRENCY,
+    User,
+    UserImageGenConfig,
+    UserLLMConfig,
+    normalize_currency_code,
+)
 from app.db.session import get_session
+from app.image_gen import ImageGenService
 from app.llm import LLMService
 from app.modules.auth.deps import (
     ACCESS_COOKIE,
     CSRF_COOKIE,
     get_current_user,
+    get_image_gen_service,
     get_llm_service,
     get_settings,
 )
@@ -95,6 +103,28 @@ class BYOKOut(BaseModel):
     has_api_key: bool = True
 
 
+class ImageGenConfigIn(BaseModel):
+    is_enabled: bool
+    base_url: str = Field(min_length=1, max_length=512)
+    api_key: str | None = None
+    model_name: str = Field(min_length=1, max_length=128)
+
+    @field_validator("base_url")
+    @classmethod
+    def _validate_url(cls, value: str) -> str:
+        trimmed = value.strip()
+        if not (trimmed.startswith("http://") or trimmed.startswith("https://")):
+            raise ValueError("base_url must start with http:// or https://")
+        return trimmed
+
+
+class ImageGenConfigOut(BaseModel):
+    is_enabled: bool
+    base_url: str
+    model_name: str
+    has_api_key: bool = True
+
+
 class LLMStatusOut(BaseModel):
     mode: str
     provider_active: bool
@@ -106,6 +136,7 @@ class LLMStatusOut(BaseModel):
     byok_configured: bool
     ai_features_enabled: bool = True
     vision_configured: bool = False
+    image_gen_configured: bool = False
 
 
 def _set_auth_cookies(response: Response, token: str, settings: Settings) -> None:
@@ -295,11 +326,85 @@ async def delete_byok(
     return Response(status_code=204)
 
 
+@router.put("/settings/image-gen", response_model=ImageGenConfigOut)
+async def upsert_image_gen(
+    payload: ImageGenConfigIn,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+    settings: Settings = Depends(get_settings),
+) -> ImageGenConfigOut:
+    if payload.api_key is not None and not payload.api_key.strip():
+        raise HTTPException(status_code=422, detail="api_key must not be empty")
+
+    cfg = await session.get(UserImageGenConfig, current_user.id)
+    if cfg is None:
+        if payload.api_key is None:
+            raise HTTPException(
+                status_code=422, detail="api_key is required on initial image-gen setup"
+            )
+        cfg = UserImageGenConfig(
+            user_id=current_user.id,
+            is_enabled=payload.is_enabled,
+            base_url=payload.base_url,
+            api_key_encrypted=encrypt_secret(
+                payload.api_key.strip(), settings.secret_key, current_user.id
+            ),
+            model_name=payload.model_name.strip(),
+        )
+        session.add(cfg)
+    else:
+        cfg.is_enabled = payload.is_enabled
+        cfg.base_url = payload.base_url
+        cfg.model_name = payload.model_name.strip()
+        if payload.api_key is not None:
+            cfg.api_key_encrypted = encrypt_secret(
+                payload.api_key.strip(), settings.secret_key, current_user.id
+            )
+
+    await session.commit()
+    return ImageGenConfigOut(
+        is_enabled=cfg.is_enabled,
+        base_url=cfg.base_url,
+        model_name=cfg.model_name,
+        has_api_key=True,
+    )
+
+
+@router.get("/settings/image-gen", response_model=ImageGenConfigOut)
+async def get_image_gen(
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+) -> ImageGenConfigOut:
+    cfg = await session.get(UserImageGenConfig, current_user.id)
+    if cfg is None:
+        raise HTTPException(status_code=404, detail="Image generation configuration not found")
+    return ImageGenConfigOut(
+        is_enabled=cfg.is_enabled,
+        base_url=cfg.base_url,
+        model_name=cfg.model_name,
+        has_api_key=True,
+    )
+
+
+@router.delete("/settings/image-gen", status_code=204)
+async def delete_image_gen(
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+) -> Response:
+    cfg = await session.get(UserImageGenConfig, current_user.id)
+    if cfg is not None:
+        await session.delete(cfg)
+        await session.commit()
+    return Response(status_code=204)
+
+
 @router.get("/settings/llm-status", response_model=LLMStatusOut)
 async def get_llm_status(
     current_user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_session),
     llm: LLMService = Depends(get_llm_service),
+    image_gen: ImageGenService = Depends(get_image_gen_service),
 ) -> LLMStatusOut:
     status = await llm.get_status(session, current_user)
+    status["image_gen_configured"] = await image_gen.is_configured(session, current_user)
     return LLMStatusOut.model_validate(status)

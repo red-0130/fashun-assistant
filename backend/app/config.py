@@ -26,6 +26,10 @@ class Settings(BaseSettings):
     llm_base_url: str = "https://generativelanguage.googleapis.com/v1beta/openai/"
     llm_model: str = "gemini-2.5-flash"
     llm_timeout_sec: float = 8.0
+    image_gen_base_url: str = ""
+    image_gen_api_key: str = ""
+    image_gen_model: str = "gpt-image-1"
+    image_gen_timeout_sec: float = 60.0
     throttle_mode: Literal["free_tier", "custom", "off"] = "free_tier"
     throttle_rpm_limit: int = 8
     throttle_tpm_limit: int = 150_000

@@ -218,6 +218,13 @@ export interface BYOKConfig {
   has_api_key: boolean;
 }
 
+export interface ImageGenConfig {
+  is_enabled: boolean;
+  base_url: string;
+  model_name: string;
+  has_api_key: boolean;
+}
+
 export interface LLMStatus {
   mode: string;
   provider_active: boolean;
@@ -229,6 +236,7 @@ export interface LLMStatus {
   byok_configured: boolean;
   ai_features_enabled: boolean;
   vision_configured: boolean;
+  image_gen_configured?: boolean;
 }
 
 /* ---------- Closet & Scanner Types ---------- */
@@ -267,6 +275,7 @@ export interface Garment {
   original_image_key: string;
   cutout_image_key: string;
   thumb_image_key: string;
+  image_flattened?: boolean;
   source_url: string | null;
   scan_confidence: number;
   created_at: string;
@@ -295,6 +304,7 @@ export interface StagedScan {
   original_image_key: string;
   cutout_image_key: string;
   thumb_image_key: string;
+  image_flattened?: boolean;
   extracted_attributes_json: Record<string, unknown>;
   scan_confidence: number;
   llm_refined: boolean;

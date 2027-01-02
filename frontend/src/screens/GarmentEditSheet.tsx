@@ -29,8 +29,13 @@ export function GarmentEditSheet({ garment, onClose }: GarmentEditSheetProps) {
   const { workspace, state } = useWorkspace();
   const isOnline = useOnlineStatus();
   const refineBtn = getRefineButtonState(state.llmStatus, isOnline);
+  const liveGarment = state.garments.find((g) => g.id === garment.id) ?? garment;
+  const canFlatten = Boolean(state.llmStatus?.image_gen_configured);
   const [draft, setDraft] = useState<GarmentDraft>(() => draftFromGarment(garment));
   const [refining, setRefining] = useState(false);
+  const [flattening, setFlattening] = useState(false);
+  const [restoring, setRestoring] = useState(false);
+  const [imgRev, setImgRev] = useState(0);
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -38,7 +43,7 @@ export function GarmentEditSheet({ garment, onClose }: GarmentEditSheetProps) {
   const [refineNotice, setRefineNotice] = useState<RefineNotice | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const busy = refining || saving || deleting;
+  const busy = refining || flattening || restoring || saving || deleting;
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -68,6 +73,36 @@ export function GarmentEditSheet({ garment, onClose }: GarmentEditSheetProps) {
       setError(getErrorMessage(err, "Could not refine garment attributes."));
     } finally {
       setRefining(false);
+    }
+  };
+
+  const handleFlatten = async () => {
+    setError(null);
+    setRefineNotice(null);
+    setFlattening(true);
+    try {
+      await workspace.flattenGarment(garment.id);
+      setImgRev((r) => r + 1);
+      setRefineNotice({ tone: "success", text: "Garment image flattened." });
+    } catch (err) {
+      setError(getErrorMessage(err, "Could not flatten garment image."));
+    } finally {
+      setFlattening(false);
+    }
+  };
+
+  const handleRestoreOriginal = async () => {
+    setError(null);
+    setRefineNotice(null);
+    setRestoring(true);
+    try {
+      await workspace.restoreGarmentOriginal(garment.id);
+      setImgRev((r) => r + 1);
+      setRefineNotice({ tone: "neutral", text: "Restored original garment cutout." });
+    } catch (err) {
+      setError(getErrorMessage(err, "Could not restore original garment image."));
+    } finally {
+      setRestoring(false);
     }
   };
 
@@ -143,16 +178,63 @@ export function GarmentEditSheet({ garment, onClose }: GarmentEditSheetProps) {
           {/* Preview + AI Refine */}
           <section className="space-y-3 rounded-3xl border border-light-outline bg-light-surface p-3 dark:border-dark-outline dark:bg-dark-surface">
             <CutoutWell
-              src={blobUrl(garment.cutout_image_key, garment.updated_at)}
-              alt={draft.name || garment.name}
+              src={blobUrl(
+                liveGarment.cutout_image_key,
+                `${liveGarment.updated_at}-${imgRev}`,
+              )}
+              alt={draft.name || liveGarment.name}
               className="mx-auto max-h-56 w-full rounded-2xl"
             />
+            {(canFlatten || liveGarment.image_flattened) && (
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                {liveGarment.image_flattened && (
+                  <button
+                    type="button"
+                    disabled={!isOnline || busy}
+                    aria-busy={restoring}
+                    onClick={() => void handleRestoreOriginal()}
+                    className="flex min-h-[44px] items-center gap-1.5 rounded-xl border border-light-outline bg-light-background px-3 text-xs font-semibold text-light-on-surface disabled:opacity-50 dark:border-dark-outline dark:bg-dark-background dark:text-dark-on-surface"
+                  >
+                    <Icon
+                      name="refresh"
+                      className={`h-4 w-4 ${restoring ? "animate-spin" : ""}`}
+                    />
+                    {restoring ? "Restoring…" : "Restore Original"}
+                  </button>
+                )}
+                {canFlatten && (
+                  <button
+                    type="button"
+                    disabled={!isOnline || busy}
+                    aria-busy={flattening}
+                    onClick={() => void handleFlatten()}
+                    className="flex min-h-[44px] items-center gap-1.5 rounded-xl border border-light-outline bg-light-background px-3 text-xs font-semibold text-light-on-surface disabled:opacity-50 dark:border-dark-outline dark:bg-dark-background dark:text-dark-on-surface"
+                  >
+                    <Icon
+                      name={flattening ? "refresh" : "auto_awesome"}
+                      className={`h-4 w-4 ${flattening ? "animate-spin" : ""}`}
+                    />
+                    {flattening ? "Flattening…" : "Flatten Garment"}
+                  </button>
+                )}
+              </div>
+            )}
+            {flattening && (
+              <div
+                role="status"
+                aria-live="polite"
+                className="flex items-center gap-2 rounded-xl border border-light-outline bg-light-background px-3 py-2 text-xs text-light-on-surface-variant dark:border-dark-outline dark:bg-dark-background dark:text-dark-on-surface-variant"
+              >
+                <Icon name="refresh" className="h-3.5 w-3.5 shrink-0 animate-spin" />
+                <span>Flattening garment image…</span>
+              </div>
+            )}
             <GarmentRefineStatusBar
-              confidence={garment.scan_confidence}
+              confidence={liveGarment.scan_confidence}
               isThrottled={isThrottled}
               refineBtn={refineBtn}
               refining={refining}
-              refineDisabled={saving || deleting}
+              refineDisabled={flattening || restoring || saving || deleting}
               onRefine={() => void handleRefineAi()}
               refineNotice={refineNotice}
               error={error}

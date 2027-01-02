@@ -106,6 +106,23 @@ class UserLLMConfig(Base):
     )
 
 
+class UserImageGenConfig(Base):
+    __tablename__ = "user_image_gen_configs"
+
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    is_enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false()
+    )
+    base_url: Mapped[str] = mapped_column(String(512), nullable=False)
+    api_key_encrypted: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    model_name: Mapped[str] = mapped_column(String(128), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )
+
+
 class Garment(Base):
     __tablename__ = "garments"
     __table_args__ = (
@@ -147,9 +164,13 @@ class Garment(Base):
     status: Mapped[str] = mapped_column(
         String(24), nullable=False, default="active", server_default="active"
     )
+    crop_box_json: Mapped[dict[str, Any] | None] = mapped_column(JSON_VARIANT, nullable=True)
     original_image_key: Mapped[str] = mapped_column(String(512), nullable=False)
     cutout_image_key: Mapped[str] = mapped_column(String(512), nullable=False)
     thumb_image_key: Mapped[str] = mapped_column(String(512), nullable=False)
+    image_flattened: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false()
+    )
     source_url: Mapped[str | None] = mapped_column(String(1024), nullable=True)
     scan_confidence: Mapped[float] = mapped_column(
         Float, nullable=False, default=1.0, server_default=text("1.0")
@@ -189,6 +210,9 @@ class StagedScan(Base):
     original_image_key: Mapped[str] = mapped_column(String(512), nullable=False)
     cutout_image_key: Mapped[str] = mapped_column(String(512), nullable=False)
     thumb_image_key: Mapped[str] = mapped_column(String(512), nullable=False)
+    image_flattened: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false()
+    )
     extracted_attributes_json: Mapped[dict[str, Any]] = mapped_column(JSON_VARIANT, nullable=False)
     scan_confidence: Mapped[float] = mapped_column(Float, nullable=False)
     llm_refined: Mapped[bool] = mapped_column(

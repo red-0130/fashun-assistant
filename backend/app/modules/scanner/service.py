@@ -20,6 +20,7 @@ from app.core.garment import (
 )
 from app.core.storage import StorageBackend
 from app.db.models import DEFAULT_CURRENCY, Garment, StagedScan, User
+from app.image_gen import ImageGenService
 from app.llm import LLMService
 from app.vision import VisionRuntime
 
@@ -163,6 +164,7 @@ async def recrop_staged_scan(
     )
 
     scan.crop_box_json = crop_box
+    scan.image_flattened = False
     scan.extracted_attributes_json = attrs
     scan.scan_confidence = draft.scan_confidence
     scan.llm_refined = llm_refined
@@ -171,6 +173,62 @@ async def recrop_staged_scan(
     await session.commit()
     await session.refresh(scan)
     return scan, ai_status
+
+
+async def flatten_staged_scan(
+    session: AsyncSession,
+    storage: StorageBackend,
+    vision: VisionRuntime,
+    image_gen: ImageGenService,
+    user: User,
+    scan_id: uuid.UUID,
+) -> StagedScan:
+    scan = await get_active_scan(session, scan_id, user.id)
+    try:
+        orig_bytes = await storage.get(scan.original_image_key)
+    except (FileNotFoundError, ValueError) as exc:
+        raise GarmentNotFoundError("Original scan image not found") from exc
+
+    attrs = scan.extracted_attributes_json or {}
+    generated_bytes = await image_gen.flatten_garment(
+        session,
+        user,
+        orig_bytes,
+        crop_box=scan.crop_box_json,
+        category=str(attrs.get("category") or "") or None,
+        name=str(attrs.get("name") or "") or None,
+    )
+    draft = await vision.segment_flattened(generated_bytes)
+    await storage.put(scan.cutout_image_key, draft.cutout_webp, content_type="image/webp")
+    await storage.put(scan.thumb_image_key, draft.thumb_webp, content_type="image/webp")
+    scan.embedding = draft.embedding
+    scan.image_flattened = True
+    await session.commit()
+    await session.refresh(scan)
+    return scan
+
+
+async def restore_staged_scan_original(
+    session: AsyncSession,
+    storage: StorageBackend,
+    vision: VisionRuntime,
+    user: User,
+    scan_id: uuid.UUID,
+) -> StagedScan:
+    scan = await get_active_scan(session, scan_id, user.id)
+    try:
+        orig_bytes = await storage.get(scan.original_image_key)
+    except (FileNotFoundError, ValueError) as exc:
+        raise GarmentNotFoundError("Original scan image not found") from exc
+
+    draft = await vision.recrop_original(orig_bytes, crop_box=scan.crop_box_json)
+    await storage.put(scan.cutout_image_key, draft.cutout_webp, content_type="image/webp")
+    await storage.put(scan.thumb_image_key, draft.thumb_webp, content_type="image/webp")
+    scan.embedding = draft.embedding
+    scan.image_flattened = False
+    await session.commit()
+    await session.refresh(scan)
+    return scan
 
 
 async def refine_staged_scan_ai(
@@ -329,9 +387,11 @@ async def promote_staged_scan(
         seasons_json=list(merged["seasons"]),
         purchase_price_cents=merged.get("purchase_price_cents"),
         currency=(currency or DEFAULT_CURRENCY).upper(),
+        crop_box_json=scan.crop_box_json,
         original_image_key=scan.original_image_key,
         cutout_image_key=scan.cutout_image_key,
         thumb_image_key=scan.thumb_image_key,
+        image_flattened=scan.image_flattened,
         source_url=scan.source_url,
         scan_confidence=scan.scan_confidence,
         embedding=scan.embedding,

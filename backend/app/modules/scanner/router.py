@@ -11,9 +11,11 @@ from app.core.garment import GarmentAttributesIn, GarmentOut
 from app.core.storage import StorageBackend
 from app.db.models import StagedScan, User
 from app.db.session import get_session
+from app.image_gen import ImageGenService
 from app.llm import LLMService
 from app.modules.auth.deps import (
     get_current_user,
+    get_image_gen_service,
     get_llm_service,
     get_storage,
     get_vision_runtime,
@@ -23,10 +25,12 @@ from app.modules.scanner.service import (
     SourceType,
     create_staged_scan,
     discard_staged_scan,
+    flatten_staged_scan,
     get_active_scan,
     promote_staged_scan,
     recrop_staged_scan,
     refine_staged_scan_ai,
+    restore_staged_scan_original,
 )
 from app.vision import MAX_UPLOAD_BYTES, VisionRuntime
 
@@ -54,6 +58,7 @@ class StagedScanOut(BaseModel):
     original_image_key: str
     cutout_image_key: str
     thumb_image_key: str
+    image_flattened: bool = False
     extracted_attributes_json: dict[str, Any]
     scan_confidence: float
     llm_refined: bool
@@ -154,6 +159,31 @@ async def refine_scan_ai(
 ) -> StagedScanOut:
     scan, ai_status = await refine_staged_scan_ai(session, storage, llm, current_user, scan_id)
     return _to_scan_out(scan, ai_status=ai_status)
+
+
+@router.post("/scans/{scan_id}/flatten", response_model=StagedScanOut)
+async def flatten_scan(
+    scan_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+    storage: StorageBackend = Depends(get_storage),
+    vision: VisionRuntime = Depends(get_vision_runtime),
+    image_gen: ImageGenService = Depends(get_image_gen_service),
+) -> StagedScanOut:
+    scan = await flatten_staged_scan(session, storage, vision, image_gen, current_user, scan_id)
+    return _to_scan_out(scan, ai_status="enhanced")
+
+
+@router.post("/scans/{scan_id}/restore-original", response_model=StagedScanOut)
+async def restore_scan_original(
+    scan_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+    storage: StorageBackend = Depends(get_storage),
+    vision: VisionRuntime = Depends(get_vision_runtime),
+) -> StagedScanOut:
+    scan = await restore_staged_scan_original(session, storage, vision, current_user, scan_id)
+    return _to_scan_out(scan, ai_status="disabled")
 
 
 @router.post("/scans/{scan_id}/commit", response_model=GarmentOut, status_code=201)

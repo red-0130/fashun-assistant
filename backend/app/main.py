@@ -17,6 +17,7 @@ from app.core.garment import (
 )
 from app.core.storage import StorageBackend, build_storage
 from app.db.session import build_engine
+from app.image_gen import ImageGenError, ImageGenService
 from app.llm import LLMService
 from app.modules.auth.router import router as auth_router
 from app.modules.buy_or_not.router import router as buy_or_not_router
@@ -37,6 +38,7 @@ def create_app(
     *,
     vision: VisionRuntime | None = None,
     llm_transport: httpx.AsyncBaseTransport | None = None,
+    image_gen_transport: httpx.AsyncBaseTransport | None = None,
     llm_now_fn: Callable[[], datetime] | None = None,
     llm_jitter_fn: Callable[[], float] | None = None,
 ) -> FastAPI:
@@ -99,6 +101,12 @@ def create_app(
             status_code=422, content={"detail": exc.detail, "code": exc.code}
         )
 
+    @app.exception_handler(ImageGenError)
+    async def _handle_image_gen_error(
+        _request: Request, exc: ImageGenError
+    ) -> JSONResponse:
+        return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+
     vision_runtime = vision or VisionRuntime.from_settings(cfg)
     registry = build_default_registry(cfg, vision=vision_runtime)
     app.state.settings = cfg
@@ -115,6 +123,7 @@ def create_app(
         now_fn=llm_now_fn,
         jitter_fn=llm_jitter_fn,
     )
+    app.state.image_gen = ImageGenService(cfg, transport=image_gen_transport)
 
     api = APIRouter(prefix="/api/v1")
 

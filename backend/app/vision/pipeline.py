@@ -257,6 +257,13 @@ class VisionRuntime:
     ) -> ScanDraftResult:
         return await asyncio.to_thread(self._recrop_sync, original_webp, crop_box)
 
+    def _segment_flattened_sync(self, raw_bytes: bytes) -> ScanDraftResult:
+        img, _ = sanitize_image(raw_bytes)
+        return self._run_draft_sync(img, None)
+
+    async def segment_flattened(self, raw_bytes: bytes) -> ScanDraftResult:
+        return await asyncio.to_thread(self._segment_flattened_sync, raw_bytes)
+
     def encode_text_context(self, text: str) -> np.ndarray:
         """Return cached read-only L2-normalized 512-d float32 text embedding."""
         with self._lock:

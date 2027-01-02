@@ -447,4 +447,43 @@ describe("WardrobeWorkspace mutations and workflows", () => {
     expect(ws.getState().llmStatus?.byok_configured).toBe(true);
     expect(ws.getState().throttled).toBe(false);
   });
+
+  test("image-gen settings and garment/scan flatten & restore sync workspace state", async () => {
+    const port = createInMemoryBackendPort({
+      user: SAMPLE_USER,
+      garments: [SAMPLE_GARMENT],
+    });
+    const ws = createWardrobeWorkspace(port);
+    await ws.bootstrap();
+
+    expect(await ws.getImageGen()).toBeNull();
+    await ws.saveImageGen({
+      is_enabled: true,
+      base_url: "https://images.example.com/v1",
+      model_name: "gpt-image-1",
+      api_key: "sk-img",
+    });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(ws.getState().llmStatus?.image_gen_configured).toBe(true);
+
+    const flatGarment = await ws.flattenGarment(SAMPLE_GARMENT.id);
+    expect(flatGarment.image_flattened).toBe(true);
+    expect(ws.getState().garments[0].image_flattened).toBe(true);
+
+    const restoredGarment = await ws.restoreGarmentOriginal(SAMPLE_GARMENT.id);
+    expect(restoredGarment.image_flattened).toBe(false);
+    expect(ws.getState().garments[0].image_flattened).toBe(false);
+
+    const scan = await ws.createScanFromFile({
+      file: new Blob(["x"], { type: "image/jpeg" }),
+      mode: "closet_draft",
+      sourceType: "upload",
+    });
+    expect((await ws.flattenScan(scan.id)).image_flattened).toBe(true);
+    expect((await ws.restoreScanOriginal(scan.id)).image_flattened).toBe(false);
+
+    await ws.clearImageGen();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(ws.getState().llmStatus?.image_gen_configured).toBe(false);
+  });
 });

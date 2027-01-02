@@ -232,6 +232,7 @@ class GarmentOut(BaseModel):
     thumb_image_key: str
     source_url: str | None = None
     scan_confidence: float
+    image_flattened: bool = False
     created_at: datetime
     updated_at: datetime
 

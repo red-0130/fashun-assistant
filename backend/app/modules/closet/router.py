@@ -16,9 +16,17 @@ from app.core.garment import (
 from app.core.storage import StorageBackend
 from app.db.models import User
 from app.db.session import get_session
+from app.image_gen import ImageGenService
 from app.llm import LLMService
-from app.modules.auth.deps import get_current_user, get_llm_service, get_storage
+from app.modules.auth.deps import (
+    get_current_user,
+    get_image_gen_service,
+    get_llm_service,
+    get_storage,
+    get_vision_runtime,
+)
 from app.modules.closet import service as closet_service
+from app.vision import VisionRuntime
 
 router = APIRouter(tags=["closet"])
 
@@ -90,6 +98,35 @@ async def refine_garment_ai(
         session, storage, llm, current_user, garment_id
     )
     return GarmentRefineOut(ai_status=ai_status, attributes=attributes)
+
+
+@router.post("/garments/{garment_id}/flatten", response_model=GarmentOut)
+async def flatten_garment(
+    garment_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+    storage: StorageBackend = Depends(get_storage),
+    vision: VisionRuntime = Depends(get_vision_runtime),
+    image_gen: ImageGenService = Depends(get_image_gen_service),
+) -> GarmentOut:
+    garment = await closet_service.flatten_garment(
+        session, storage, vision, image_gen, current_user, garment_id
+    )
+    return GarmentOut.model_validate(garment)
+
+
+@router.post("/garments/{garment_id}/restore-original", response_model=GarmentOut)
+async def restore_garment_original(
+    garment_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+    storage: StorageBackend = Depends(get_storage),
+    vision: VisionRuntime = Depends(get_vision_runtime),
+) -> GarmentOut:
+    garment = await closet_service.restore_garment_original(
+        session, storage, vision, current_user, garment_id
+    )
+    return GarmentOut.model_validate(garment)
 
 
 @router.delete("/garments/{garment_id}", status_code=204)

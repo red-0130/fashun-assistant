@@ -6,6 +6,7 @@ import type {
   Garment,
   GarmentRefineResponse,
   GenerateOutfitsResponse,
+  ImageGenConfig,
   LLMStatus,
   RerollSlotResponse,
   SavedOutfit,
@@ -27,6 +28,7 @@ import {
   type RegisterInput,
   type RerollSlotInput,
   type SaveByokInput,
+  type SaveImageGenInput,
   type SaveOutfitInput,
   type SaveWishlistInput,
   type UpdatePreferencesInput,
@@ -114,14 +116,21 @@ export interface WardrobeWorkspace {
   getByok(): Promise<BYOKConfig | null>;
   saveByok(input: SaveByokInput): Promise<BYOKConfig>;
   clearByok(): Promise<void>;
+  getImageGen(): Promise<ImageGenConfig | null>;
+  saveImageGen(input: SaveImageGenInput): Promise<ImageGenConfig>;
+  clearImageGen(): Promise<void>;
   toggleGarmentAvailable(garment: Garment): Promise<Garment>;
   updateGarment(id: string, payload: GarmentAttributePayload): Promise<Garment>;
   deleteGarment(id: string): Promise<void>;
   refineGarment(id: string): Promise<GarmentRefineResponse>;
+  flattenGarment(id: string): Promise<Garment>;
+  restoreGarmentOriginal(id: string): Promise<Garment>;
   createScanFromFile(input: CreateScanFromFileInput): Promise<StagedScan>;
   createScanFromUrl(input: CreateScanFromUrlInput): Promise<StagedScan>;
   cropScan(scanId: string, cropBox: CropBox): Promise<StagedScan>;
   refineScan(scanId: string): Promise<StagedScan>;
+  flattenScan(scanId: string): Promise<StagedScan>;
+  restoreScanOriginal(scanId: string): Promise<StagedScan>;
   commitScan(scanId: string, payload: GarmentAttributePayload): Promise<Garment>;
   addAnchor(garment: Garment): void;
   removeAnchor(id: string): void;
@@ -356,6 +365,18 @@ export function createWardrobeWorkspace(
       await port.settings.clearByok();
       void refreshLlmStatus();
     },
+    getImageGen() {
+      return port.settings.getImageGen();
+    },
+    async saveImageGen(input) {
+      const cfg = await port.settings.saveImageGen(input);
+      void refreshLlmStatus();
+      return cfg;
+    },
+    async clearImageGen() {
+      await port.settings.clearImageGen();
+      void refreshLlmStatus();
+    },
     async toggleGarmentAvailable(garment) {
       const updated = await port.garments.update(garment.id, {
         is_available: !garment.is_available,
@@ -381,6 +402,16 @@ export function createWardrobeWorkspace(
       void refreshLlmStatus();
       return res;
     },
+    async flattenGarment(id) {
+      const updated = await port.garments.flatten(id);
+      applyGarmentUpdated(updated);
+      return updated;
+    },
+    async restoreGarmentOriginal(id) {
+      const updated = await port.garments.restoreOriginal(id);
+      applyGarmentUpdated(updated);
+      return updated;
+    },
     async createScanFromFile(input) {
       const scan = await port.scans.createFromFile(input);
       syncAiStatus(scan.ai_status);
@@ -395,6 +426,12 @@ export function createWardrobeWorkspace(
       const scan = await port.scans.crop(scanId, cropBox);
       syncAiStatus(scan.ai_status);
       return scan;
+    },
+    flattenScan(scanId) {
+      return port.scans.flatten(scanId);
+    },
+    restoreScanOriginal(scanId) {
+      return port.scans.restoreOriginal(scanId);
     },
     async refineScan(scanId) {
       const scan = await port.scans.refineAi(scanId);

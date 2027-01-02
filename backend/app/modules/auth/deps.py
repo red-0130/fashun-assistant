@@ -8,6 +8,7 @@ from app.core.security import decode_access_token
 from app.core.storage import StorageBackend
 from app.db.models import User
 from app.db.session import get_session
+from app.image_gen import ImageGenService
 from app.llm import LLMService
 from app.plugins.registry import PluginRegistry
 from app.vision import VisionRuntime
@@ -28,6 +29,10 @@ def get_storage(request: Request) -> StorageBackend:
 
 def get_llm_service(request: Request) -> LLMService:
     return request.app.state.llm
+
+
+def get_image_gen_service(request: Request) -> ImageGenService:
+    return request.app.state.image_gen
 
 
 def get_vision_runtime(request: Request) -> VisionRuntime:

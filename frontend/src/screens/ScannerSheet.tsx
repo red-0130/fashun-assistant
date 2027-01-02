@@ -50,6 +50,8 @@ export function ScannerSheet({
   const [uploading, setUploading] = useState(false);
   const [cropping, setCropping] = useState(false);
   const [refining, setRefining] = useState(false);
+  const [flattening, setFlattening] = useState(false);
+  const [restoring, setRestoring] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [refineNotice, setRefineNotice] = useState<RefineNotice | null>(null);
@@ -57,6 +59,8 @@ export function ScannerSheet({
   const { workspace, state } = useWorkspace();
   const isOnline = useOnlineStatus();
   const refineBtn = getRefineButtonState(state.llmStatus, isOnline);
+  const canFlatten = Boolean(state.llmStatus?.image_gen_configured);
+  const imageBusy = cropping || refining || flattening || restoring || submitting;
 
   // Ingest controls
   const [urlInput, setUrlInput] = useState("");
@@ -321,6 +325,42 @@ export function ScannerSheet({
       setError(getErrorMessage(err, "Could not refine scan attributes."));
     } finally {
       setRefining(false);
+    }
+  };
+
+  const handleFlatten = async () => {
+    if (!scan) return;
+    setError(null);
+    setRefineNotice(null);
+    setFlattening(true);
+    try {
+      const updated = await workspace.flattenScan(scan.id);
+      setScan(updated);
+      setPreviewMode("cutout");
+      setRev((r) => r + 1);
+      setRefineNotice({ tone: "success", text: "Garment image flattened." });
+    } catch (err) {
+      setError(getErrorMessage(err, "Could not flatten garment image."));
+    } finally {
+      setFlattening(false);
+    }
+  };
+
+  const handleRestoreOriginal = async () => {
+    if (!scan) return;
+    setError(null);
+    setRefineNotice(null);
+    setRestoring(true);
+    try {
+      const updated = await workspace.restoreScanOriginal(scan.id);
+      setScan(updated);
+      setPreviewMode("cutout");
+      setRev((r) => r + 1);
+      setRefineNotice({ tone: "neutral", text: "Restored original garment cutout." });
+    } catch (err) {
+      setError(getErrorMessage(err, "Could not restore original garment image."));
+    } finally {
+      setRestoring(false);
     }
   };
 
@@ -680,7 +720,7 @@ export function ScannerSheet({
                 </div>
                 <button
                   type="button"
-                  disabled={cropping || refining}
+                  disabled={imageBusy}
                   onClick={() => void handleApplyCrop()}
                   className="flex min-h-[44px] items-center gap-1.5 rounded-xl bg-light-primary px-3.5 text-xs font-semibold text-light-on-primary disabled:opacity-50 dark:bg-dark-primary dark:text-dark-on-primary"
                 >
@@ -745,6 +785,52 @@ export function ScannerSheet({
                 </div>
               )}
 
+              {(canFlatten || scan.image_flattened) && (
+                <div className="flex flex-wrap items-center justify-end gap-2">
+                  {scan.image_flattened && (
+                    <button
+                      type="button"
+                      disabled={!isOnline || imageBusy}
+                      aria-busy={restoring}
+                      onClick={() => void handleRestoreOriginal()}
+                      className="flex min-h-[44px] items-center gap-1.5 rounded-xl border border-light-outline bg-light-background px-3 text-xs font-semibold text-light-on-surface disabled:opacity-50 dark:border-dark-outline dark:bg-dark-background dark:text-dark-on-surface"
+                    >
+                      <Icon
+                        name="refresh"
+                        className={`h-4 w-4 ${restoring ? "animate-spin" : ""}`}
+                      />
+                      {restoring ? "Restoring…" : "Restore Original"}
+                    </button>
+                  )}
+                  {canFlatten && (
+                    <button
+                      type="button"
+                      disabled={!isOnline || imageBusy}
+                      aria-busy={flattening}
+                      onClick={() => void handleFlatten()}
+                      className="flex min-h-[44px] items-center gap-1.5 rounded-xl border border-light-outline bg-light-background px-3 text-xs font-semibold text-light-on-surface disabled:opacity-50 dark:border-dark-outline dark:bg-dark-background dark:text-dark-on-surface"
+                    >
+                      <Icon
+                        name={flattening ? "refresh" : "auto_awesome"}
+                        className={`h-4 w-4 ${flattening ? "animate-spin" : ""}`}
+                      />
+                      {flattening ? "Flattening…" : "Flatten Garment"}
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {flattening && (
+                <div
+                  role="status"
+                  aria-live="polite"
+                  className="flex items-center gap-2 rounded-xl border border-light-outline bg-light-background px-3 py-2 text-xs text-light-on-surface-variant dark:border-dark-outline dark:bg-dark-background dark:text-dark-on-surface-variant"
+                >
+                  <Icon name="refresh" className="h-3.5 w-3.5 shrink-0 animate-spin" />
+                  <span>Flattening garment image…</span>
+                </div>
+              )}
+
               <p className="text-center text-xs text-light-on-surface-variant dark:text-dark-on-surface-variant">
                 Switch to <span className="font-semibold">Original</span> to drag-crop tightly around the garment.
               </p>
@@ -758,7 +844,7 @@ export function ScannerSheet({
                 isThrottled={isThrottled}
                 refineBtn={refineBtn}
                 refining={refining}
-                refineDisabled={cropping}
+                refineDisabled={cropping || flattening || restoring || submitting}
                 onRefine={() => void handleRefineAi()}
                 refineNotice={refineNotice}
                 error={error}
@@ -780,7 +866,7 @@ export function ScannerSheet({
           <div className="mx-auto max-w-2xl">
             <button
               type="button"
-              disabled={submitting || cropping || refining}
+              disabled={imageBusy}
               onClick={() => void handlePrimarySubmit()}
               className="flex min-h-[50px] w-full items-center justify-center gap-2 rounded-2xl bg-light-primary px-5 text-sm font-semibold text-light-on-primary disabled:opacity-50 dark:bg-dark-primary dark:text-dark-on-primary"
             >

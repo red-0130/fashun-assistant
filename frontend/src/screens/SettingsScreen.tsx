@@ -53,6 +53,16 @@ export function SettingsScreen() {
   const [byokMessage, setByokMessage] = useState<string | null>(null);
   const [byokError, setByokError] = useState<string | null>(null);
 
+  // Garment flattening (image generation) config
+  const [imgGenEnabled, setImgGenEnabled] = useState(false);
+  const [imgGenBaseUrl, setImgGenBaseUrl] = useState("");
+  const [imgGenModel, setImgGenModel] = useState("gpt-image-1");
+  const [imgGenApiKey, setImgGenApiKey] = useState("");
+  const [imgGenHasKey, setImgGenHasKey] = useState(false);
+  const [savingImgGen, setSavingImgGen] = useState(false);
+  const [imgGenMessage, setImgGenMessage] = useState<string | null>(null);
+  const [imgGenError, setImgGenError] = useState<string | null>(null);
+
   const [loggingOut, setLoggingOut] = useState(false);
 
   useEffect(() => {
@@ -88,13 +98,30 @@ export function SettingsScreen() {
     }
   }, [workspace]);
 
+  const fetchImageGen = useCallback(async () => {
+    try {
+      const cfg = await workspace.getImageGen();
+      if (!cfg) {
+        setImgGenHasKey(false);
+        return;
+      }
+      setImgGenEnabled(cfg.is_enabled);
+      setImgGenBaseUrl(cfg.base_url);
+      setImgGenModel(cfg.model_name);
+      setImgGenHasKey(cfg.has_api_key);
+    } catch {
+      // Keep previous image-gen form state if fetch fails
+    }
+  }, [workspace]);
+
   useEffect(() => {
     if (llmStatus === null) {
       void fetchQuota();
     }
     void fetchByok();
+    void fetchImageGen();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [fetchByok, fetchQuota]);
+  }, [fetchByok, fetchImageGen, fetchQuota]);
 
   function handleUseLocation() {
     setPrefsError(null);
@@ -188,6 +215,50 @@ export function SettingsScreen() {
       setByokError(getErrorMessage(err, "Failed to clear BYOK key."));
     } finally {
       setSavingByok(false);
+    }
+  }
+
+  async function handleSaveImageGen(e: FormEvent) {
+    e.preventDefault();
+    setImgGenError(null);
+    setImgGenMessage(null);
+    setSavingImgGen(true);
+    try {
+      const cfg = await workspace.saveImageGen({
+        is_enabled: imgGenEnabled,
+        base_url: imgGenBaseUrl.trim(),
+        model_name: imgGenModel.trim(),
+        api_key: imgGenApiKey.trim() || undefined,
+      });
+      setImgGenEnabled(cfg.is_enabled);
+      setImgGenBaseUrl(cfg.base_url);
+      setImgGenModel(cfg.model_name);
+      setImgGenHasKey(cfg.has_api_key);
+      setImgGenApiKey("");
+      setImgGenMessage("Garment flattening configuration saved.");
+    } catch (err) {
+      setImgGenError(getErrorMessage(err, "Failed to save garment flattening configuration."));
+    } finally {
+      setSavingImgGen(false);
+    }
+  }
+
+  async function handleClearImageGen() {
+    setImgGenError(null);
+    setImgGenMessage(null);
+    setSavingImgGen(true);
+    try {
+      await workspace.clearImageGen();
+      setImgGenEnabled(false);
+      setImgGenBaseUrl("");
+      setImgGenModel("gpt-image-1");
+      setImgGenApiKey("");
+      setImgGenHasKey(false);
+      setImgGenMessage("Garment flattening configuration cleared.");
+    } catch (err) {
+      setImgGenError(getErrorMessage(err, "Failed to clear garment flattening configuration."));
+    } finally {
+      setSavingImgGen(false);
     }
   }
 
@@ -620,6 +691,131 @@ export function SettingsScreen() {
               className="flex min-h-[44px] items-center justify-center rounded-xl border border-light-outline px-4 text-sm font-medium text-light-on-error-container hover:bg-light-error-container disabled:opacity-50 dark:border-dark-outline dark:text-dark-on-error-container dark:hover:bg-dark-error-container"
             >
               Clear Key
+            </button>
+          )}
+        </div>
+      </form>
+
+      {/* Garment Flattening (Image Generation) */}
+      <form
+        onSubmit={handleSaveImageGen}
+        className="rounded-2xl border border-light-outline bg-light-surface p-4 dark:border-dark-outline dark:bg-dark-surface"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-semibold text-light-on-surface dark:text-dark-on-surface">
+              Garment Flattening
+            </h2>
+            <p className="text-xs text-light-on-surface-variant dark:text-dark-on-surface-variant">
+              {imgGenHasKey
+                ? "Encrypted image API key configured"
+                : "Optional OpenAI-compatible /images/edits endpoint"}
+            </p>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={imgGenEnabled}
+            aria-label="Enable Garment Flattening"
+            onClick={() => setImgGenEnabled((v) => !v)}
+            className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors ${
+              imgGenEnabled
+                ? "bg-light-primary dark:bg-dark-primary"
+                : "bg-light-outline dark:bg-dark-cutout-well"
+            }`}
+          >
+            <span
+              className={`inline-block h-5 w-5 rounded-full bg-light-surface shadow-xs transition-transform dark:bg-dark-background ${
+                imgGenEnabled ? "translate-x-6" : "translate-x-1"
+              }`}
+            />
+          </button>
+        </div>
+
+        <div className="mt-3 space-y-3">
+          <div>
+            <label
+              htmlFor="image-gen-url"
+              className="mb-1 block text-xs font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant"
+            >
+              Endpoint Base URL
+            </label>
+            <input
+              id="image-gen-url"
+              type="url"
+              required
+              value={imgGenBaseUrl}
+              onChange={(e) => setImgGenBaseUrl(e.target.value)}
+              placeholder="https://api.openai.com/v1"
+              className="min-h-[44px] w-full rounded-xl border border-light-outline bg-light-background px-3 text-sm text-light-on-background focus:border-light-primary focus:outline-none dark:border-dark-outline dark:bg-dark-background dark:text-dark-on-background dark:focus:border-dark-primary"
+            />
+          </div>
+
+          <div>
+            <label
+              htmlFor="image-gen-model"
+              className="mb-1 block text-xs font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant"
+            >
+              Model Name
+            </label>
+            <input
+              id="image-gen-model"
+              type="text"
+              required
+              value={imgGenModel}
+              onChange={(e) => setImgGenModel(e.target.value)}
+              placeholder="gpt-image-1"
+              className="min-h-[44px] w-full rounded-xl border border-light-outline bg-light-background px-3 text-sm text-light-on-background focus:border-light-primary focus:outline-none dark:border-dark-outline dark:bg-dark-background dark:text-dark-on-background dark:focus:border-dark-primary"
+            />
+          </div>
+
+          <div>
+            <label
+              htmlFor="image-gen-key"
+              className="mb-1 block text-xs font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant"
+            >
+              API Key
+            </label>
+            <input
+              id="image-gen-key"
+              type="password"
+              autoComplete="off"
+              required={!imgGenHasKey}
+              value={imgGenApiKey}
+              onChange={(e) => setImgGenApiKey(e.target.value)}
+              placeholder={imgGenHasKey ? "•••••••• (leave blank to keep)" : "sk-..."}
+              className="min-h-[44px] w-full rounded-xl border border-light-outline bg-light-background px-3 text-sm text-light-on-background focus:border-light-primary focus:outline-none dark:border-dark-outline dark:bg-dark-background dark:text-dark-on-background dark:focus:border-dark-primary"
+            />
+          </div>
+        </div>
+
+        {imgGenError && (
+          <p className="mt-3 text-xs text-light-on-error-container dark:text-dark-on-error-container">
+            {imgGenError}
+          </p>
+        )}
+        {imgGenMessage && (
+          <p className="mt-3 text-xs text-light-on-success-container dark:text-dark-on-success-container">
+            {imgGenMessage}
+          </p>
+        )}
+
+        <div className="mt-4 flex gap-2">
+          <button
+            type="submit"
+            disabled={savingImgGen}
+            className="flex min-h-[44px] flex-1 items-center justify-center rounded-xl bg-light-primary px-4 text-sm font-medium text-light-on-primary disabled:opacity-50 dark:bg-dark-primary dark:text-dark-on-primary"
+          >
+            Save Flattening Config
+          </button>
+          {imgGenHasKey && (
+            <button
+              type="button"
+              disabled={savingImgGen}
+              onClick={() => void handleClearImageGen()}
+              className="flex min-h-[44px] items-center justify-center rounded-xl border border-light-outline px-4 text-sm font-medium text-light-on-error-container hover:bg-light-error-container disabled:opacity-50 dark:border-dark-outline dark:text-dark-on-error-container dark:hover:bg-dark-error-container"
+            >
+              Clear
             </button>
           )}
         </div>

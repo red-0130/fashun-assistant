@@ -8,6 +8,7 @@ import {
   type Garment,
   type GarmentRefineResponse,
   type GenerateOutfitsResponse,
+  type ImageGenConfig,
   type LLMStatus,
   type RerollSlotResponse,
   type SavedOutfit,
@@ -100,6 +101,13 @@ export interface SaveByokInput {
   api_key?: string;
 }
 
+export interface SaveImageGenInput {
+  is_enabled: boolean;
+  base_url: string;
+  model_name: string;
+  api_key?: string;
+}
+
 interface AuthResponse {
   user: User;
   access_token: string;
@@ -125,12 +133,16 @@ export interface BackendPort {
     update(id: string, patch: GarmentUpdateInput): Promise<Garment>;
     remove(id: string): Promise<void>;
     refineAi(id: string): Promise<GarmentRefineResponse>;
+    flatten(id: string): Promise<Garment>;
+    restoreOriginal(id: string): Promise<Garment>;
   };
   scans: {
     createFromFile(input: CreateScanFromFileInput): Promise<StagedScan>;
     createFromUrl(input: CreateScanFromUrlInput): Promise<StagedScan>;
     crop(scanId: string, cropBox: CropBox): Promise<StagedScan>;
     refineAi(scanId: string): Promise<StagedScan>;
+    flatten(scanId: string): Promise<StagedScan>;
+    restoreOriginal(scanId: string): Promise<StagedScan>;
     commit(scanId: string, payload: GarmentAttributePayload): Promise<Garment>;
   };
   outfits: {
@@ -154,6 +166,9 @@ export interface BackendPort {
     getByok(): Promise<BYOKConfig | null>;
     saveByok(input: SaveByokInput): Promise<BYOKConfig>;
     clearByok(): Promise<void>;
+    getImageGen(): Promise<ImageGenConfig | null>;
+    saveImageGen(input: SaveImageGenInput): Promise<ImageGenConfig>;
+    clearImageGen(): Promise<void>;
   };
 }
 
@@ -244,6 +259,16 @@ export function createHttpBackendPort(): BackendPort {
           method: "POST",
         });
       },
+      flatten(id) {
+        return apiFetch<Garment>(`/api/v1/garments/${id}/flatten`, {
+          method: "POST",
+        });
+      },
+      restoreOriginal(id) {
+        return apiFetch<Garment>(`/api/v1/garments/${id}/restore-original`, {
+          method: "POST",
+        });
+      },
     },
     scans: {
       createFromFile({ file, mode, sourceType }) {
@@ -274,6 +299,16 @@ export function createHttpBackendPort(): BackendPort {
       },
       refineAi(scanId) {
         return apiFetch<StagedScan>(`/api/v1/scans/${scanId}/refine-ai`, {
+          method: "POST",
+        });
+      },
+      flatten(scanId) {
+        return apiFetch<StagedScan>(`/api/v1/scans/${scanId}/flatten`, {
+          method: "POST",
+        });
+      },
+      restoreOriginal(scanId) {
+        return apiFetch<StagedScan>(`/api/v1/scans/${scanId}/restore-original`, {
           method: "POST",
         });
       },
@@ -377,6 +412,33 @@ export function createHttpBackendPort(): BackendPort {
       },
       clearByok() {
         return apiFetch<void>("/api/v1/settings/byok", { method: "DELETE" });
+      },
+      async getImageGen() {
+        try {
+          return await apiFetch<ImageGenConfig>("/api/v1/settings/image-gen");
+        } catch (err) {
+          if (err instanceof ApiError && err.status === 404) {
+            return null;
+          }
+          throw err;
+        }
+      },
+      saveImageGen(input) {
+        const payload: Record<string, unknown> = {
+          is_enabled: input.is_enabled,
+          base_url: input.base_url,
+          model_name: input.model_name,
+        };
+        if (input.api_key && input.api_key.trim()) {
+          payload.api_key = input.api_key.trim();
+        }
+        return apiFetch<ImageGenConfig>("/api/v1/settings/image-gen", {
+          method: "PUT",
+          body: JSON.stringify(payload),
+        });
+      },
+      clearImageGen() {
+        return apiFetch<void>("/api/v1/settings/image-gen", { method: "DELETE" });
       },
     },
   };

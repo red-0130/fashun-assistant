@@ -446,6 +446,40 @@ describe("Garment edit and delete-move", () => {
       </WorkspaceProvider>,
     );
     expect(editHtml).toContain("Price (optional, EUR)");
+    expect(settingsHtml).toContain("Garment Flattening");
+    expect(settingsHtml).toContain('id="image-gen-url"');
+    expect(editHtml).not.toContain("Flatten Garment");
+    expect(editHtml).not.toContain("Restore Original");
+
+    const flatGarment: Garment = { ...eurGarment, image_flattened: true };
+    const wsFlat = createWardrobeWorkspace(
+      createInMemoryBackendPort({ user, garments: [flatGarment] }),
+      {
+        user,
+        booting: false,
+        garments: [flatGarment],
+        llmStatus: {
+          mode: "free_tier",
+          provider_active: true,
+          rpm_remaining: 8,
+          rpd_user_remaining: 20,
+          rpd_global_remaining: 200,
+          pt_resets_at: "2026-12-30T08:00:00+00:00",
+          circuit_open: false,
+          byok_configured: false,
+          ai_features_enabled: true,
+          vision_configured: true,
+          image_gen_configured: true,
+        },
+      },
+    );
+    const editFlatHtml = renderToStaticMarkup(
+      <WorkspaceProvider workspace={wsFlat}>
+        <GarmentEditSheet garment={flatGarment} onClose={() => {}} />
+      </WorkspaceProvider>,
+    );
+    expect(editFlatHtml).toContain("Flatten Garment");
+    expect(editFlatHtml).toContain("Restore Original");
   });
 
   test("renders app version v1.3.0 in desktop App sidebar and SettingsScreen footer", () => {
